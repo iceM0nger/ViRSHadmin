@@ -2,6 +2,11 @@
 
 pub mod dialogs;
 pub mod settings;
+#[cfg(target_os = "linux")]
+pub mod tray;
+#[cfg(not(target_os = "linux"))]
+#[path = "tray_stub.rs"]
+pub mod tray;
 pub mod vm_page;
 
 use std::cell::{Cell, RefCell};
@@ -36,6 +41,8 @@ pub const CSS: &str = r#"
 thread_local! {
     /// `--no-web` on the command line: skip the web UI for this run
     pub static NO_WEB: Cell<bool> = const { Cell::new(false) };
+    /// `--hidden`: start in the tray without showing the window
+    pub static HIDDEN: Cell<bool> = const { Cell::new(false) };
 }
 
 pub struct Row {
@@ -69,6 +76,9 @@ pub struct App {
     pub vm: vm_page::VmPage,
     pub web: RefCell<Option<crate::web::WebHandle>>,
     pub web_error: RefCell<Option<String>>,
+    pub tray: RefCell<Option<tray::Handle>>,
+    /// "still running in the tray" note shown once per run
+    pub told_tray: Cell<bool>,
 }
 
 impl App {
@@ -109,8 +119,10 @@ impl App {
         }
         match crate::web::start(opts) {
             Ok(h) => {
+                let url = h.base_url();
                 *self.web.borrow_mut() = Some(h);
                 *self.web_error.borrow_mut() = None;
+                self.tray_web(Some(url));
             }
             Err(e) => {
                 let msg = format!("{e:#}");
@@ -127,6 +139,42 @@ impl App {
     pub fn stop_web(&self) {
         if let Some(h) = self.web.borrow_mut().take() {
             h.stop();
+        }
+        self.tray_web(None);
+    }
+
+    fn tray_web(&self, url: Option<String>) {
+        if let Some(t) = self.tray.borrow().as_ref() {
+            tray::set_web(t, url);
+        }
+    }
+
+    pub fn show_window(self: &Rc<Self>) {
+        self.window.set_visible(true);
+        self.window.present();
+        self.refresh();
+    }
+
+    /// Hide the window but keep running (tray + web UI).
+    pub fn hide_to_tray(&self) {
+        self.window.set_visible(false);
+        if !self.told_tray.replace(true) {
+            let n = gtk::gio::Notification::new("ViRSHadmin is still running");
+            let what = if self.web.borrow().is_some() { "The web UI stays available. " } else { "" };
+            n.set_body(Some(&format!("{what}Use the tray icon to open it again, or Quit there to stop.")));
+            if let Some(a) = self.window.application() {
+                a.send_notification(Some("tray"), &n);
+            }
+        }
+    }
+
+    pub fn quit(&self) {
+        self.stop_web();
+        if let Some(t) = self.tray.borrow_mut().take() {
+            tray::shutdown(t);
+        }
+        if let Some(a) = self.window.application() {
+            a.quit();
         }
     }
 
@@ -389,7 +437,7 @@ pub fn fmt_bytes(b: u64) -> String {
 
 pub fn build(application: &adw::Application) {
     // before any window exists, so every window picks the icon up
-    settings::register_icon();
+    let icon_dir = settings::register_icon();
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
     gtk::style_context_add_provider_for_display(
@@ -426,6 +474,7 @@ pub fn build(application: &adw::Application) {
     menu.append_submenu(Some("Theme"), &theme);
     let about = gio::Menu::new();
     about.append(Some("About ViRSHadmin"), Some("win.about"));
+    about.append(Some("Quit"), Some("win.quit"));
     menu.append_section(None, &about);
     let menu_btn = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).build();
 
@@ -506,6 +555,8 @@ pub fn build(application: &adw::Application) {
         vm,
         web: RefCell::new(None),
         web_error: RefCell::new(None),
+        tray: RefCell::new(None),
+        told_tray: Cell::new(false),
     });
     app.vm.wire(&app);
 
@@ -585,6 +636,7 @@ pub fn build(application: &adw::Application) {
             app.connect_index(i);
         }),
     );
+    add_action("quit", Box::new(|app| app.quit()));
     add_action(
         "about",
         Box::new(|app| {
@@ -638,6 +690,9 @@ pub fn build(application: &adw::Application) {
     }
     app.connect_index(start_idx);
 
+    // tray icon first, so the web UI address can show in its tooltip
+    *app.tray.borrow_mut() = tray::spawn(&app, icon_dir);
+
     // web UI runs alongside the window (Settings → Web UI, or --no-web to skip)
     if !NO_WEB.with(|n| n.get()) {
         app.start_web();
@@ -645,7 +700,12 @@ pub fn build(application: &adw::Application) {
     {
         let app = app.clone();
         window.connect_close_request(move |_| {
-            app.stop_web();
+            // with a tray icon, closing only hides: the web UI keeps running
+            if app.tray.borrow().is_some() && app.config.borrow().close_to_tray {
+                app.hide_to_tray();
+                return glib::Propagation::Stop;
+            }
+            app.quit();
             glib::Propagation::Proceed
         });
     }
@@ -661,5 +721,10 @@ pub fn build(application: &adw::Application) {
         });
     }
 
-    window.present();
+    // --hidden (autostart): stay in the tray, but only if there is one to come back from
+    if HIDDEN.with(|h| h.get()) && app.tray.borrow().is_some() {
+        app.told_tray.set(true);
+    } else {
+        window.present();
+    }
 }

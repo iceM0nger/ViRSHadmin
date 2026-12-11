@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Install ViRSHadmin: binary, .desktop file, icon and the web UI user service.
-#   ./install.sh               -> per user, into ~/.local   (no root)
-#   sudo ./install.sh --system -> system wide, into /usr/local
+# Install ViRSHadmin.
+#   ./install.sh               -> for you, into ~/.local (no root): app, launcher entry, icon
+#   sudo ./install.sh --system -> system wide, into /usr/local, plus the web UI server
+#                                 service (virshadmin-web) and its "virshadmin" user
 #   ./install.sh --uninstall   (add --system for the system-wide copy)
 set -euo pipefail
 
@@ -9,12 +10,13 @@ APP_ID=io.github.icem0nger.ViRSHadmin
 cd "$(dirname "$0")"
 
 prefix="${HOME}/.local"
+system=0
 uninstall=0
 for arg in "$@"; do
     case "$arg" in
-        --system) prefix=/usr/local ;;
+        --system) prefix=/usr/local; system=1 ;;
         --uninstall) uninstall=1 ;;
-        -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -22,19 +24,37 @@ done
 bin="$prefix/bin/virshadmin"
 desktop="$prefix/share/applications/$APP_ID.desktop"
 icon="$prefix/share/icons/hicolor/scalable/apps/$APP_ID.svg"
-if [ "$prefix" = /usr/local ]; then
-    unit=/usr/local/lib/systemd/user/virshadmin-web.service
-else
-    unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/virshadmin-web.service"
-fi
+unit=/etc/systemd/system/virshadmin-web.service
+sysusers=/etc/sysusers.d/virshadmin.conf
+# left over from 0.1.0, which had a per-user service instead of the tray
+old_user_unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/virshadmin-web.service"
+autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$APP_ID.desktop"
 
 refresh() {
     command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
     command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || true
 }
 
+remove_old_user_unit() {
+    if [ -f "$old_user_unit" ]; then
+        systemctl --user disable --now virshadmin-web.service 2>/dev/null || true
+        rm -f "$old_user_unit"
+        systemctl --user daemon-reload 2>/dev/null || true
+        echo "Removed the old per-user web service (the tray icon does its job now)."
+    fi
+}
+
 if [ "$uninstall" = 1 ]; then
-    rm -fv "$bin" "$desktop" "$icon" "$unit"
+    if [ "$system" = 1 ]; then
+        systemctl disable --now virshadmin-web.service 2>/dev/null || true
+        rm -fv "$unit" "$sysusers"
+        systemctl daemon-reload 2>/dev/null || true
+        echo "Kept the virshadmin user and /var/lib/virshadmin (remove with: userdel virshadmin; rm -r /var/lib/virshadmin)"
+    else
+        remove_old_user_unit
+        rm -fv "$autostart"
+    fi
+    rm -fv "$bin" "$desktop" "$icon"
     refresh
     exit 0
 fi
@@ -44,7 +64,11 @@ src=./virshadmin
 if [ ! -x "$src" ]; then
     src=target/release/virshadmin
     if [ ! -x "$src" ] || [ -n "$(find src Cargo.toml -newer "$src" 2>/dev/null | head -1)" ]; then
-        cargo build --release
+        if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+            sudo -u "$SUDO_USER" cargo build --release   # don't leave root-owned files in target/
+        else
+            cargo build --release
+        fi
     fi
 fi
 
@@ -53,13 +77,26 @@ install -Dm644 "data/$APP_ID.desktop" "$desktop"
 # absolute Exec so the launcher works even when $prefix/bin isn't on PATH
 sed -i "s|^Exec=.*|Exec=$bin|" "$desktop"
 install -Dm644 "data/icons/$APP_ID.svg" "$icon"
-install -Dm644 data/virshadmin-web.service "$unit"
-sed -i "s|^ExecStart=.*|ExecStart=$bin --web|" "$unit"
 refresh
 
-echo "Installed ViRSHadmin to $prefix"
-echo "Web UI only, as a service:  systemctl --user enable --now virshadmin-web"
-case ":$PATH:" in
-    *":$prefix/bin:"*) ;;
-    *) echo "Note: $prefix/bin is not on your PATH, so the launcher may not find virshadmin." ;;
-esac
+if [ "$system" = 1 ]; then
+    install -Dm644 data/virshadmin.sysusers "$sysusers"
+    install -Dm644 data/virshadmin-web.service "$unit"
+    sed -i "s|^ExecStart=[^ ]*|ExecStart=$bin|" "$unit"
+    if command -v systemd-sysusers >/dev/null; then
+        getent group libvirt >/dev/null || echo "Note: no 'libvirt' group yet; install libvirt, then run: systemd-sysusers"
+        systemd-sysusers "$sysusers" || true
+        systemctl daemon-reload || true
+    fi
+    echo "Installed ViRSHadmin to $prefix"
+    echo "Web UI server (optional):  systemctl enable --now virshadmin-web"
+    echo "                           journalctl -u virshadmin-web   # first-start password"
+else
+    remove_old_user_unit
+    echo "Installed ViRSHadmin to $prefix"
+    echo "Keep the web UI up after login: Settings → Running in the background → Start with the desktop"
+    case ":$PATH:" in
+        *":$prefix/bin:"*) ;;
+        *) echo "Note: $prefix/bin is not on your PATH, so the launcher may not find virshadmin." ;;
+    esac
+fi

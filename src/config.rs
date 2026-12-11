@@ -22,6 +22,9 @@ pub struct Config {
     pub opacity: Option<f64>,
     #[serde(default)]
     pub web: WebConfig,
+    /// closing the window hides it to the tray (when there is a tray)
+    #[serde(default = "yes")]
+    pub close_to_tray: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,7 +67,15 @@ pub fn new_token() -> String {
 }
 
 fn path() -> PathBuf {
+    // --config DIR (used by the system service) sets this
+    if let Some(d) = std::env::var_os("VIRSHADMIN_CONFIG_DIR") {
+        return PathBuf::from(d).join("connections.json");
+    }
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("virshadmin").join("connections.json")
+}
+
+pub fn path_display() -> String {
+    path().display().to_string()
 }
 
 impl Config {
@@ -91,19 +102,9 @@ impl Config {
 
     pub fn save(&self) {
         let p = path();
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
         if let Ok(s) = serde_json::to_vec_pretty(self) {
             // holds the web UI password: owner-only
-            use std::os::unix::fs::OpenOptionsExt;
-            let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p);
-            if let Ok(mut f) = f {
-                use std::io::Write;
-                let _ = f.write_all(&s);
-            }
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+            let _ = crate::platform::write_private(&p, &s);
         }
     }
 }

@@ -1,15 +1,55 @@
-# ViRSHadmin web UI without the desktop window (user service).
-# Installed by install.sh; turn on with:
-#   systemctl --user enable --now virshadmin-web
-# To keep it running while you're logged out:  loginctl enable-linger $USER
+# ViRSHadmin web UI as a system service: no desktop, no login needed
+# (a home server, a Proxmox host, a NAS). On a desktop you don't need this:
+# the app's tray icon and "Start with the desktop" keep the web UI running.
+#
+#   sudo ./install.sh --system          # puts this file and the user in place
+#   sudo systemctl enable --now virshadmin-web
+#   sudo journalctl -u virshadmin-web   # shows the generated first-start password
+#
+# It runs as the "virshadmin" user (member of "libvirt", see virshadmin.sysusers)
+# and keeps its settings in /var/lib/virshadmin, apart from your desktop ones.
 [Unit]
 Description=ViRSHadmin web UI (libvirt VM manager)
-After=network-online.target libvirtd.service
+Documentation=https://github.com/iceM0nger/ViRSHadmin
+After=network-online.target libvirtd.service virtqemud.service
+Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/virshadmin --web
+Type=simple
+User=virshadmin
+Group=virshadmin
+StateDirectory=virshadmin
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/virshadmin
+ExecStart=/usr/local/bin/virshadmin --web --lan --config /var/lib/virshadmin --uri qemu:///system
 Restart=on-failure
 RestartSec=5
 
+# hardening: it only needs its own folder and the libvirt socket
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

@@ -9,7 +9,7 @@ use gtk::glib;
 use super::App;
 
 /// Wayland app_id = the GApplication id; KWin uses it as the window class.
-pub const APP_ID: &str = "io.github.icem0nger.ViRSHadmin";
+pub const APP_ID: &str = crate::platform::APP_ID;
 /// X11 / XWayland WM_CLASS comes from the program name (set in main.rs).
 pub const X11_CLASS: &str = "virshadmin";
 
@@ -19,21 +19,19 @@ const ICON_SVG: &[u8] = include_bytes!("../../data/icons/io.github.icem0nger.ViR
 
 /// Make the app icon available even when ViRSHadmin isn't installed (cargo run):
 /// drop the embedded SVG into a cache dir and add it to the icon theme search path.
-pub fn register_icon() {
-    let Some(display) = gtk::gdk::Display::default() else { return };
-    let theme = gtk::IconTheme::for_display(&display);
-    if !theme.has_icon(APP_ID) {
-        let dir = std::env::temp_dir().join(format!("virshadmin-icons-{}", whoami_uid()));
-        let file = dir.join(format!("{APP_ID}.svg"));
-        if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file, ICON_SVG).is_ok() {
+/// Make the app icon available even when ViRSHadmin isn't installed.
+/// Returns the folder holding it, for the tray (which can't see our icon theme).
+pub fn register_icon() -> String {
+    let dir = std::env::temp_dir().join(format!("virshadmin-icons-{}", crate::platform::user_tag()));
+    let ok = std::fs::create_dir_all(&dir).is_ok() && std::fs::write(dir.join(format!("{APP_ID}.svg")), ICON_SVG).is_ok();
+    if let Some(display) = gtk::gdk::Display::default() {
+        let theme = gtk::IconTheme::for_display(&display);
+        if ok && !theme.has_icon(APP_ID) {
             theme.add_search_path(&dir);
         }
     }
     gtk::Window::set_default_icon_name(APP_ID);
-}
-
-fn whoami_uid() -> String {
-    std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m).to_string()).unwrap_or_default()
+    if ok { dir.to_string_lossy().into_owned() } else { String::new() }
 }
 
 thread_local! {
@@ -173,6 +171,7 @@ pub fn show(app: &Rc<App>) {
     g_blur.add(&copy_row(&dialog, "Window class (X11 / XWayland)", X11_CLASS, !wl));
     page.add(&g_blur);
 
+    page.add(&background_group(app, &dialog));
     page.add(&web_group(app, &dialog));
 
     dialog.add(&page);
@@ -392,6 +391,51 @@ fn web_group(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::Preferences
         clear.connect_clicked(move |_| {
             set_password(String::new());
             d.add_toast(adw::Toast::new("Password removed"));
+        });
+    }
+    g
+}
+
+
+// ------------------------------------------------------------------ background / autostart
+
+fn background_group(app: &Rc<App>, dialog: &adw::PreferencesDialog) -> adw::PreferencesGroup {
+    let has_tray = app.tray.borrow().is_some();
+    let g = adw::PreferencesGroup::builder()
+        .title("Running in the background")
+        .description(if has_tray {
+            "With the tray icon, ViRSHadmin and its web UI keep running after you close the window. Quit from the tray or ☰ menu."
+        } else {
+            "No tray found on this desktop, so closing the window quits ViRSHadmin. On GNOME, the AppIndicator extension adds a tray."
+        })
+        .build();
+    let close = adw::SwitchRow::builder()
+        .title("Close to tray")
+        .subtitle("Closing the window keeps ViRSHadmin running in the tray")
+        .active(app.config.borrow().close_to_tray)
+        .sensitive(has_tray)
+        .build();
+    let auto = adw::SwitchRow::builder()
+        .title("Start with the desktop")
+        .subtitle("Starts hidden in the tray when you log in, so the web UI is always there")
+        .active(crate::platform::autostart_enabled())
+        .build();
+    g.add(&close);
+    g.add(&auto);
+    {
+        let app = app.clone();
+        close.connect_active_notify(move |s| {
+            let mut c = app.config.borrow_mut();
+            c.close_to_tray = s.is_active();
+            c.save();
+        });
+    }
+    {
+        let d = dialog.clone();
+        auto.connect_active_notify(move |s| {
+            if let Err(e) = crate::platform::set_autostart(s.is_active()) {
+                d.add_toast(adw::Toast::new(&format!("Couldn't change the autostart entry: {e}")));
+            }
         });
     }
     g

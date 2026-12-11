@@ -4,6 +4,24 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Tray icon** with Show ViRSHadmin, Open web UI and Quit; a click shows or hides the window. The tooltip shows the web UI address
+- **Close to tray**: closing the window keeps ViRSHadmin and its web UI running (on by default, Settings → Running in the background). Without a tray, closing quits as before
+- **Start with the desktop**: starts hidden in the tray at login, so the web UI is always there
+- `--hidden`, to start in the tray; ☰ → Quit and `Ctrl+Q`. Starting ViRSHadmin again shows the window that's already running
+- Web UI on a server:
+  - starts by itself when there's no display
+  - `--config DIR` keeps its settings apart
+  - `--set-password` sets or removes the password from the command line
+  - on the network without a password, it makes one on first start and prints it
+- System service `virshadmin-web.service` with its own `virshadmin` user (sysusers.d, in the `libvirt` group), its own settings in `/var/lib/virshadmin`, and systemd sandboxing. `sudo ./install.sh --system` installs it
+- Groundwork for a Windows port: OS-specific code is in `src/platform.rs`, and the tray has a placeholder for other systems. Start with the desktop already has a Windows version (registry `Run` key)
+
+### Removed
+- The per-user `virshadmin-web` service from 0.1.0. The tray and **Start with the desktop** do its job, and `install.sh` removes the old one
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

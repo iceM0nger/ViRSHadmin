@@ -1,0 +1,4 @@
+# User for the ViRSHadmin web UI service (virshadmin-web.service).
+# In the libvirt group so it may manage qemu:///system VMs.
+u virshadmin - "ViRSHadmin web UI" /var/lib/virshadmin
+m virshadmin libvirt

@@ -26,7 +26,8 @@ manage your VMs from a phone or another PC.
 - Delete a VM, optionally with its disk images
 - Light / dark / follow-system theme, saved between runs
 - **Web UI** in any browser, running alongside the app or on its own (`virshadmin --web`)
-- **Settings** (`Ctrl+,`): background opacity slider, the window class for compositor blur, and the web UI
+- **Tray icon**: closing the window keeps ViRSHadmin and its web UI running; **Start with the desktop** brings it up at login
+- **Settings** (`Ctrl+,`): background opacity, window class for compositor blur, background/tray, and the web UI
 - Edits only change the XML elements they touch, so anything custom in your XML stays as it was
 
 ## Blur (KDE Better Blur DX)
@@ -37,8 +38,21 @@ manage your VMs from a phone or another PC.
 
    Settings shows both with copy buttons and marks the one your session uses.
 
+## Tray and starting with the desktop
+ViRSHadmin puts an icon in the system tray (KDE Plasma, and most other panels; on GNOME
+with the AppIndicator extension). Closing the window then only hides it, so the web UI keeps
+running. Click the tray icon to show or hide the window; its menu has **Show ViRSHadmin**,
+**Open web UI** and **Quit**. `Ctrl+Q` or ☰ → Quit ends it from the window.
+
+Settings → **Running in the background**:
+- **Close to tray**: on by default; off means closing the window quits as before
+- **Start with the desktop**: starts ViRSHadmin hidden in the tray when you log in
+  (`~/.config/autostart`), so the web UI is there without opening anything
+
+Without a tray (plain GNOME), closing the window quits and `--hidden` shows the window anyway.
+
 ## Web UI
-While ViRSHadmin is open, the same VMs are at **http://127.0.0.1:8090** in any browser:
+While ViRSHadmin is running (window open or in the tray), the same VMs are at **http://127.0.0.1:8090** in any browser:
 VM list with live CPU, start / shut down / reboot / pause / force off, autostart, hardware
 (vCPUs, CPU model, memory, boot), CD/DVD insert/eject, snapshots, and read-only XML.
 It follows your light/dark theme and works on phones. Adding or removing devices and
@@ -54,22 +68,40 @@ listens on this PC; set a password before you turn on **Allow other devices**. I
 outside your home network use an SSH tunnel (`ssh -L 8090:127.0.0.1:8090 yourhost`) or a TLS
 reverse proxy.
 
-**Web UI only** (no window, e.g. on a server):
-```bash
-virshadmin --web                     # uses the port, network and password from Settings
-virshadmin --web --lan --port 9000 --uri qemu:///system
-systemctl --user enable --now virshadmin-web   # as a service (install.sh puts the unit in place)
-```
 Scripts can call the JSON API with `Authorization: Bearer <password>`.
 
-Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…5` tabs
+## Web UI on a server (no desktop)
+On a machine without a desktop (a home server, a Proxmox host, over SSH) ViRSHadmin runs as the
+web UI only. It does this by itself when it finds no display, or with `--web`:
+```bash
+virshadmin --web                          # port, network and password from its settings
+virshadmin --web --lan --port 9000 --uri qemu:///system
+virshadmin --set-password                 # set or remove the password (asks for it)
+```
+When it listens on the network and has no password yet, it makes one on first start and prints it.
+
+To keep it running from boot, install the system service. It runs as its own `virshadmin` user
+(in the `libvirt` group), keeps its settings in `/var/lib/virshadmin`, apart from your desktop
+ones, and is locked down with systemd's sandboxing:
+```bash
+sudo ./install.sh --system
+sudo systemctl enable --now virshadmin-web
+sudo journalctl -u virshadmin-web          # shows the generated first-start password
+sudo -u virshadmin virshadmin --set-password --config /var/lib/virshadmin   # change it
+sudo systemctl restart virshadmin-web
+```
+Then open `http://<server-ip>:8090`. The service file is `data/virshadmin-web.service`; change
+`--uri`, `--port` or drop `--lan` there.
+
+Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…5` tabs · `Ctrl+Q` quit
 
 ## Build (Arch)
 ```bash
 pala -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer
-./install.sh            # builds, then installs to ~/.local (binary, launcher entry, icon, web service)
+./install.sh            # builds, then installs to ~/.local (binary, launcher entry, icon)
 ```
-System-wide instead: `sudo ./install.sh --system` (to `/usr/local`). Remove with `./install.sh --uninstall`.
+System-wide instead: `sudo ./install.sh --system` (to `/usr/local`, plus the web UI server service).
+Remove with `./install.sh --uninstall` (add `--system` for the system-wide copy).
 After installing, ViRSHadmin shows up in your app launcher with its own icon, and the taskbar
 matches the window to it (`io.github.icem0nger.ViRSHadmin.desktop`).
 
@@ -79,6 +111,16 @@ Your user needs to be in the `libvirt` group for `qemu:///system`.
 Try it without real VMs: `VIRSHADMIN_URI=test:///default cargo run`
 
 Settings: `~/.config/virshadmin/connections.json`
+
+## Windows (planned)
+ViRSHadmin is meant to become the control panel for QEMU on Windows too. Everything that depends
+on the operating system sits in `src/platform.rs` (start with the desktop, private settings
+file, display detection, password input) and `src/ui/tray.rs` (tray icon), with a placeholder
+for Windows in `src/ui/tray_stub.rs`. Start with the desktop already has its Windows version
+(the `Run` registry key). Still to do for Windows: the tray icon, running the web UI as a Windows
+service, an installer, and a backend that talks to QEMU directly (QMP), for QEMU running on Windows
+itself without libvirt. Managing Linux hosts from Windows works through libvirt's Windows client
+over `qemu+ssh://`.
 
 ## Tests
 `cargo test`: XML round-trip tests plus a full create → edit → snapshot → rename → delete run against libvirt's built-in test driver.
