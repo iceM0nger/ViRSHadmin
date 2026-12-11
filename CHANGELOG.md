@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.21] - 2026-12-11
 
 ### Added
 - **Before start script** on the Hardware tab: a shell script that libvirt runs as root right before the VM starts, every time (from ViRSHadmin, virsh or autostart). If it fails, the VM doesn't start. Useful for freeing RAM for huge pages, keeping the host off the VM's cores, and so on; a commented template shows how
@@ -190,6 +190,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.21]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.21
 [0.1.20]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.20
 [0.1.10]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.10
 [0.1.9]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.9
