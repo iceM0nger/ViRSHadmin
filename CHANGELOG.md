@@ -12,7 +12,9 @@ All notable changes to ViRSHadmin are listed here. The format follows
   - **Memory:** dedicated (VRAM) and shared (system RAM) use
   - **Power** (against its limit), **temperature**, **clocks** (core and memory) and **fan**
   - the card's details underneath: driver, PCI address, link, screens it drives
-- A small 👆 that taps on the cards you can click to open (Cores and every GPU): it presses, and circles ripple out from the fingertip (tap… tap… tap…). The cursor turns into a pointing hand over them
+- **Open the Network card:** a big Receive / Send graph for every interface that's up, with its addresses, link speed, MAC, MTU, bridge and totals; the internet-facing one first
+- **Open the Disks card:** like Windows, every disk gets an **active time** graph (with average response time) and a **read / write** graph, plus its type (NVMe SSD, SSD, HDD, USB, CD/DVD), size, where it's mounted and totals since boot
+- A small 👆 that taps on the cards you can click to open (Cores, every GPU, Network and Disks): it presses, and circles ripple out from the fingertip (tap… tap… tap…). The cursor turns into a pointing hand over them
 
 ### Changed
 - The opened Cores view's graphs are 4× bigger: 4 per row, with a larger core number and label

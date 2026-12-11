@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use super::graph::{self, CoreDetail, CoreGrid, GpuDetail, Graph, IfaceList, MonitorList, Scale};
+use super::graph::{self, CoreDetail, CoreGrid, DetailItem, GpuDetail, Graph, IfaceList, ListDetail, MonitorList, Scale};
 use crate::hostinfo::{self, Section};
 use crate::hoststats::History;
 
@@ -21,6 +21,9 @@ pub struct InfoView {
     gpu_detail: GpuDetail,
     /// which GPU is open (index into History::gpus)
     gpu_open: std::cell::Cell<Option<usize>>,
+    /// opened Network and Disks cards
+    net_detail: ListDetail,
+    disk_detail: ListDetail,
     /// the latest samples, so an opened GPU view starts filled
     last: RefCell<Option<History>>,
     anim: RefCell<Option<adw::TimedAnimation>>,
@@ -315,6 +318,89 @@ pub fn rate(bps: f64) -> String {
     if u == 0 { format!("{v:.0} {}", units[u]) } else { format!("{v:.1} {}", units[u]) }
 }
 
+/// Every interface that's up or has moved traffic, as big cards.
+fn net_items(h: &History) -> (String, Vec<DetailItem>) {
+    let list: Vec<&crate::hoststats::Iface> = h.ifaces.iter().filter(|i| i.state == "up" || i.rx_total + i.tx_total > 0).collect();
+    let items = list
+        .iter()
+        .map(|i| {
+            let mut st: Vec<String> = Vec::new();
+            if i.default_route {
+                st.push("<b>internet</b>".into());
+            }
+            st.push(i.state.clone());
+            if let Some(sp) = i.speed {
+                st.push(if sp >= 1000 { format!("{} Gb/s link", sp as f64 / 1000.0) } else { format!("{sp} Mb/s link") });
+            }
+            for a in &i.addrs {
+                st.push(format!("{}/{}", a.ip, a.prefix));
+            }
+            if !i.mac.is_empty() {
+                st.push(i.mac.clone());
+            }
+            st.push(format!("MTU {}", i.mtu));
+            if let Some(m) = &i.master {
+                st.push(format!("in {}", glib::markup_escape_text(m)));
+            }
+            st.push(format!("total ↓ {} ↑ {}", hostinfo::bytes(i.rx_total), hostinfo::bytes(i.tx_total)));
+            DetailItem {
+                key: i.name.clone(),
+                title: format!("{} · {}", i.name, i.kind),
+                icon: if i.kind == "Wi-Fi" { "network-wireless-symbolic" } else { "network-wired-symbolic" },
+                scale: Scale::Auto { min: 64.0 * 1024.0 },
+                value: format!("↓ {}", rate(i.rx.last())),
+                detail: format!("↑ {}", rate(i.tx.last())),
+                stats: st.join(" · "),
+                series: vec![("Receive".into(), i.rx.clone(), graph::GREEN, true), ("Send".into(), i.tx.clone(), graph::AMBER, false)],
+            }
+        })
+        .collect();
+    let down: f64 = list.iter().map(|i| i.rx.last()).sum();
+    let up: f64 = list.iter().map(|i| i.tx.last()).sum();
+    (format!("{} interfaces · ↓ {} ↑ {} · last 60 seconds", list.len(), rate(down), rate(up)), items)
+}
+
+/// Every disk: its active time and its transfer rate, side by side.
+fn disk_items(h: &History) -> (String, Vec<DetailItem>) {
+    let mut items = Vec::new();
+    for d in &h.disks {
+        let name = if d.model.is_empty() { d.name.clone() } else { format!("{} · {}", d.name, d.model) };
+        let mut st = vec![format!("<b>{}</b>", d.kind), hostinfo::bytes(d.size)];
+        if d.mounts.is_empty() {
+            st.push("not mounted".into());
+        } else {
+            let mut m: Vec<&str> = d.mounts.iter().map(String::as_str).take(6).collect();
+            let more = d.mounts.len().saturating_sub(6);
+            let extra = if more > 0 { format!(" +{more} more") } else { String::new() };
+            m.sort_by_key(|x| x.len());
+            st.push(format!("mounted at {}{extra}", glib::markup_escape_text(&m.join(", "))));
+        }
+        items.push(DetailItem {
+            key: format!("{}:active", d.name),
+            title: format!("{name} — active time"),
+            icon: "drive-harddisk-symbolic",
+            scale: Scale::Fixed(100.0),
+            value: format!("{:.0}%", d.active.last()),
+            detail: format!("average response {:.1} ms", d.response.last()),
+            stats: st.join(" · "),
+            series: vec![("Active".into(), d.active.clone(), graph::BLUE, true)],
+        });
+        items.push(DetailItem {
+            key: format!("{}:rate", d.name),
+            title: format!("{} — read / write", d.name),
+            icon: "drive-harddisk-symbolic",
+            scale: Scale::Auto { min: 1024.0 * 1024.0 },
+            value: format!("R {}", rate(d.read.last())),
+            detail: format!("W {}", rate(d.write.last())),
+            stats: format!("read {} · written {} since boot", hostinfo::bytes(d.read_total), hostinfo::bytes(d.write_total)),
+            series: vec![("Read".into(), d.read.clone(), graph::BLUE, true), ("Write".into(), d.write.clone(), graph::PINK, false)],
+        });
+    }
+    let r: f64 = h.disks.iter().map(|d| d.read.last()).sum();
+    let w: f64 = h.disks.iter().map(|d| d.write.last()).sum();
+    (format!("{} disks · R {} · W {} · last 60 seconds", h.disks.len(), rate(r), rate(w)), items)
+}
+
 impl InfoView {
     pub fn new(hint: Option<&str>) -> Rc<Self> {
         let page = adw::PreferencesPage::new();
@@ -344,7 +430,13 @@ impl InfoView {
         let gpu_detail = GpuDetail::new();
         gpu_detail.root.set_visible(false);
         root.add_overlay(&gpu_detail.root);
-        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        let net_detail = ListDetail::new("Network", "network-transmit-receive-symbolic");
+        let disk_detail = ListDetail::new("Disks", "drive-harddisk-symbolic");
+        for d in [&net_detail.root, &disk_detail.root] {
+            d.set_visible(false);
+            root.add_overlay(d);
+        }
+        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
         {
             // the whole Cores card opens it
             let card = &v.live.cores.root;
@@ -365,6 +457,27 @@ impl InfoView {
                     v.open_cores(false);
                 }
             });
+            // Network and Disks cards open their big views
+            for which in [0, 1] {
+                let card = if which == 0 { &v.live.net } else { &v.live.disk };
+                card.root.set_cursor_from_name(Some("pointer"));
+                card.clickable(if which == 0 { "Click to open every network interface's graph" } else { "Click to open every disk's active time and speed" });
+                let click = gtk::GestureClick::new();
+                let w = Rc::downgrade(&v);
+                click.connect_released(move |_, _, _, _| {
+                    if let Some(v) = w.upgrade() {
+                        v.open_list(which, true);
+                    }
+                });
+                card.root.add_controller(click);
+                let w = Rc::downgrade(&v);
+                let back = if which == 0 { &v.net_detail.close } else { &v.disk_detail.close };
+                back.connect_clicked(move |_| {
+                    if let Some(v) = w.upgrade() {
+                        v.open_list(which, false);
+                    }
+                });
+            }
             let w = Rc::downgrade(&v);
             *v.live.on_gpu.borrow_mut() = Some(Rc::new(move |i| {
                 if let Some(v) = w.upgrade() {
@@ -388,6 +501,13 @@ impl InfoView {
                     if k == gtk::gdk::Key::Escape && v.gpu_detail.root.is_visible() {
                         v.open_gpu(None);
                         return glib::Propagation::Stop;
+                    }
+                    for which in [0, 1] {
+                        let d = if which == 0 { &v.net_detail.root } else { &v.disk_detail.root };
+                        if k == gtk::gdk::Key::Escape && d.is_visible() {
+                            v.open_list(which, false);
+                            return glib::Propagation::Stop;
+                        }
                     }
                 }
                 glib::Propagation::Proceed
@@ -431,6 +551,33 @@ impl InfoView {
         self.grow(&d, &card, &back, i.is_some());
         if i.is_none() {
             self.gpu_open.set(None);
+        }
+    }
+
+    /// Open (or close) the Network (0) or Disks (1) view.
+    fn open_list(self: &Rc<Self>, which: u8, open: bool) {
+        if open {
+            if let Some(h) = self.last.borrow().as_ref() {
+                self.fill_lists(h, Some(which));
+            }
+        }
+        let (d, back, card) = if which == 0 {
+            (self.net_detail.root.clone(), self.net_detail.close.clone(), self.live.net.root.clone())
+        } else {
+            (self.disk_detail.root.clone(), self.disk_detail.close.clone(), self.live.disk.root.clone())
+        };
+        self.grow(&d, &card, &back, open);
+    }
+
+    /// Fill the open Network / Disks views (or `only` that one, before it opens).
+    fn fill_lists(&self, h: &History, only: Option<u8>) {
+        if only == Some(0) || self.net_detail.root.is_visible() {
+            let (sum, items) = net_items(h);
+            self.net_detail.set(&sum, &items);
+        }
+        if only == Some(1) || self.disk_detail.root.is_visible() {
+            let (sum, items) = disk_items(h);
+            self.disk_detail.set(&sum, &items);
         }
     }
 
@@ -501,9 +648,8 @@ impl InfoView {
             // kept current while closed too, so it opens already filled
             let gpu = self.gpu_open.get().map(|k| (k, &self.gpu_detail));
             self.live.update(h, Some(&self.detail), gpu);
-            if self.gpu_open.get().is_none() {
-                *self.last.borrow_mut() = Some(h.clone());
-            }
+            self.fill_lists(h, None);
+            *self.last.borrow_mut() = Some(h.clone());
         }
     }
 

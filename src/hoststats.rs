@@ -74,6 +74,93 @@ pub struct Iface {
     pub tx_total: u64,
 }
 
+/// One physical disk, Windows Task Manager style.
+#[derive(Clone, Debug, Default)]
+pub struct DiskDev {
+    pub name: String,
+    pub model: String,
+    /// "NVMe SSD", "SSD", "HDD", "USB", "CD/DVD"
+    pub kind: &'static str,
+    pub size: u64,
+    /// mount points of it and its partitions
+    pub mounts: Vec<String>,
+    /// bytes per second
+    pub read: Ring,
+    pub write: Ring,
+    /// share of the second the disk was busy, %
+    pub active: Ring,
+    /// average time per request this second, ms
+    pub response: Ring,
+    pub read_total: u64,
+    pub write_total: u64,
+}
+
+/// /proc/diskstats numbers for one disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DiskCounters {
+    pub reads: u64,
+    pub read_sectors: u64,
+    pub read_ms: u64,
+    pub writes: u64,
+    pub write_sectors: u64,
+    pub write_ms: u64,
+    pub busy_ms: u64,
+}
+
+pub fn parse_disks(s: &str, is_disk: impl Fn(&str) -> bool) -> Vec<(String, DiskCounters)> {
+    s.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let name = *f.get(2)?;
+            if !is_disk(name) {
+                return None;
+            }
+            let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            Some((name.to_string(), DiskCounters { reads: n(3), read_sectors: n(5), read_ms: n(6), writes: n(7), write_sectors: n(9), write_ms: n(10), busy_ms: n(12) }))
+        })
+        .collect()
+}
+
+/// What kind of disk `name` is, from sysfs.
+fn disk_kind(name: &str) -> &'static str {
+    let b = Path::new("/sys/block").join(name);
+    let real = fs::canonicalize(&b).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    if name.starts_with("sr") {
+        "CD/DVD"
+    } else if real.contains("/usb") {
+        "USB"
+    } else if name.starts_with("nvme") {
+        "NVMe SSD"
+    } else if read(b.join("queue/rotational")).as_deref() == Some("1") {
+        "HDD"
+    } else {
+        "SSD"
+    }
+}
+
+/// Real mount points on `disk` or its partitions, from /proc/self/mountinfo:
+/// no bind mounts (container and sandbox plumbing), no /run, /proc, /sys.
+fn disk_mounts(mountinfo: &str, disk: &str) -> Vec<String> {
+    let mut out: Vec<String> = mountinfo
+        .lines()
+        .filter_map(|l| {
+            let (left, right) = l.split_once(" - ")?;
+            let f: Vec<&str> = left.split_whitespace().collect();
+            let (root, at) = (*f.get(3)?, f.get(4)?.replace("\\040", " "));
+            let dev = right.split_whitespace().nth(1)?.strip_prefix("/dev/")?;
+            let part = dev.strip_prefix(disk)?;
+            let ours = part.is_empty() || part.chars().all(|c| c.is_ascii_digit()) || part.strip_prefix('p').is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()));
+            // the fs root, or a btrfs subvolume like /@home; anything deeper is a bind mount
+            let whole = root == "/" || (root.starts_with("/@") && root.matches('/').count() == 1);
+            let plumbing = ["/run/", "/proc", "/sys", "/var/lib/containers", "/var/lib/docker"].iter().any(|p| at.starts_with(p)) || at.contains("/containers/storage/");
+            (ours && whole && !plumbing).then_some(at)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Everything the graphs draw.
 #[derive(Clone, Debug, Default)]
 pub struct History {
@@ -109,6 +196,8 @@ pub struct History {
     pub power_denied: bool,
     /// every interface but loopback, internet-facing first
     pub ifaces: Vec<Iface>,
+    /// every whole disk (not partitions, loop or zram), in name order
+    pub disks: Vec<DiskDev>,
     /// the address the internet sees (looked up in the background)
     pub public_ip: Option<String>,
     /// at least one sample was taken
@@ -124,6 +213,8 @@ pub struct Sampler {
     engines: crate::gpuengines::Sampler,
     ticks: u64,
     disk: Option<(u64, u64)>,
+    /// per-disk counters last second
+    disk_prev: std::collections::HashMap<String, DiskCounters>,
     at: Option<Instant>,
     pub hist: History,
 }
@@ -222,6 +313,42 @@ impl Sampler {
                 h.disk_w.push(cur.1.saturating_sub(p.1) as f64 * 512.0 / secs);
             }
             self.disk = Some(cur);
+
+            // each disk on its own, with details every 5 s
+            let now_disks = parse_disks(&d, |dev| Path::new(&format!("/sys/block/{dev}/device")).exists());
+            let names: Vec<&String> = now_disks.iter().map(|d| &d.0).collect();
+            let fresh = h.disks.iter().map(|d| &d.name).ne(names.iter().copied());
+            if fresh || self.ticks % 5 == 1 {
+                let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                let mut list: Vec<DiskDev> = Vec::new();
+                for (name, _) in &now_disks {
+                    let b = Path::new("/sys/block").join(name);
+                    let old = h.disks.iter().find(|d| d.name == *name).cloned().unwrap_or_default();
+                    list.push(DiskDev {
+                        name: name.clone(),
+                        model: read(b.join("device/model")).unwrap_or_default(),
+                        kind: disk_kind(name),
+                        size: read(b.join("size")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 512,
+                        mounts: disk_mounts(&mounts, name),
+                        ..old
+                    });
+                }
+                h.disks = list;
+            }
+            for (name, c) in &now_disks {
+                let Some(dd) = h.disks.iter_mut().find(|d| d.name == *name) else { continue };
+                dd.read_total = c.read_sectors * 512;
+                dd.write_total = c.write_sectors * 512;
+                if let (Some(p), false) = (self.disk_prev.get(name), first) {
+                    dd.read.push(c.read_sectors.saturating_sub(p.read_sectors) as f64 * 512.0 / secs);
+                    dd.write.push(c.write_sectors.saturating_sub(p.write_sectors) as f64 * 512.0 / secs);
+                    dd.active.push((c.busy_ms.saturating_sub(p.busy_ms) as f64 / (secs * 10.0)).clamp(0.0, 100.0));
+                    let ios = (c.reads + c.writes).saturating_sub(p.reads + p.writes);
+                    let ms = (c.read_ms + c.write_ms).saturating_sub(p.read_ms + p.write_ms);
+                    dd.response.push(if ios > 0 { ms as f64 / ios as f64 } else { 0.0 });
+                }
+            }
+            self.disk_prev = now_disks.into_iter().collect();
         }
 
         // power: RAPL counts energy in µJ and wraps at max_energy_range_uj
@@ -685,6 +812,18 @@ mod tests {
         assert_eq!(parse_net(n, |i| i.starts_with("enp")), (1000, 300));
         let d = "   8 0 sda 10 0 100 0 5 0 50 0 0 0 0\n   8 1 sda1 10 0 99 0 5 0 49 0 0 0 0\n";
         assert_eq!(parse_disk(d, |x| x == "sda"), (100, 50));
+        let all = parse_disks(d, |x| x == "sda");
+        assert_eq!(all.len(), 1);
+        assert_eq!((all[0].1.read_sectors, all[0].1.write_sectors), (100, 50));
+        let m = "22 1 259:2 / / rw - btrfs /dev/nvme0n1p2 rw\n\
+                 23 22 259:2 /@home /home rw - btrfs /dev/nvme0n1p2 rw\n\
+                 24 22 259:1 / /boot rw - vfat /dev/nvme0n1p1 rw\n\
+                 25 22 8:1 / /mnt/My\\040Disk rw - ext4 /dev/sda1 rw\n\
+                 26 22 8:1 /home/me/x /run/host/x rw - ext4 /dev/sda1 rw\n\
+                 27 22 8:1 /etc/hosts /etc/hosts rw - ext4 /dev/sda1 rw\n\
+                 28 22 8:17 / /x rw - ext4 /dev/sdaa1 rw\n";
+        assert_eq!(disk_mounts(m, "nvme0n1"), vec!["/", "/boot", "/home"]);
+        assert_eq!(disk_mounts(m, "sda"), vec!["/mnt/My Disk"]);
     }
 
     #[test]

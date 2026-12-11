@@ -72,7 +72,7 @@ impl Graph {
         detail.set_valign(gtk::Align::Baseline);
         vals.append(&detail);
         root.append(&vals);
-        let stats = gtk::Label::builder().css_classes(["caption"]).xalign(0.0).wrap(true).max_width_chars(30).visible(false).use_markup(true).build();
+        let stats = gtk::Label::builder().css_classes(["caption"]).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).max_width_chars(30).visible(false).use_markup(true).build();
         root.append(&stats);
         root.append(&area);
         let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale, mini: false }));
@@ -934,6 +934,75 @@ impl GpuDetail {
             let c = self.card(&self.sensors, "fan", "Fan", "emblem-synchronizing-symbolic", Scale::Fixed(100.0));
             c.set_value(&format!("{:.0}%", h.fan.last()), "");
             c.set(vec![("Fan", &h.fan, BLUE, true)]);
+        }
+    }
+}
+
+/// One big card in a ListDetail.
+pub struct DetailItem {
+    /// stays the same for the same thing (interface or disk name)
+    pub key: String,
+    pub title: String,
+    pub icon: &'static str,
+    pub scale: Scale,
+    pub value: String,
+    pub detail: String,
+    /// facts under the value (markup)
+    pub stats: String,
+    pub series: Vec<(String, Ring, Rgb, bool)>,
+}
+
+/// A card opened up into big graphs, one card per thing: every network
+/// interface, or every disk (active time and transfer rate).
+pub struct ListDetail {
+    pub root: gtk::Box,
+    pub close: gtk::Button,
+    summary: gtk::Label,
+    flow: gtk::FlowBox,
+    cards: RefCell<Vec<(String, Graph)>>,
+}
+
+impl ListDetail {
+    pub fn new(title: &str, icon: &str) -> ListDetail {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["card", "graph-card", "core-detail"]).build();
+        let head = gtk::Box::builder().spacing(8).build();
+        let close = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back (Esc)").css_classes(["flat", "circular"]).build();
+        head.append(&close);
+        head.append(&super::icons::header(icon));
+        head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
+        let summary = gtk::Label::builder().css_classes(["dim-label", "caption"]).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        head.append(&summary);
+        root.append(&head);
+        let flow = big_flow(2);
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
+        root.append(&scroll);
+        ListDetail { root, close, summary, flow, cards: RefCell::default() }
+    }
+
+    pub fn set(&self, summary: &str, items: &[DetailItem]) {
+        self.summary.set_label(summary);
+        let keys: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
+        if self.cards.borrow().iter().map(|c| c.0.as_str()).ne(keys.iter().copied()) {
+            while let Some(c) = self.flow.first_child() {
+                self.flow.remove(&c);
+            }
+            let mut cards = Vec::new();
+            for it in items {
+                let g = Graph::new(&it.title, it.icon, it.scale);
+                g.set_chart_height(170);
+                self.flow.insert(&g.root, -1);
+                if let Some(c) = g.root.parent() {
+                    c.set_focusable(false);
+                }
+                cards.push((it.key.clone(), g));
+            }
+            *self.cards.borrow_mut() = cards;
+        }
+        for (it, (_, g)) in items.iter().zip(self.cards.borrow().iter()) {
+            g.set_title(&it.title);
+            g.set_value(&it.value, &it.detail);
+            g.set_stats(&it.stats);
+            g.set(it.series.iter().map(|(n, r, c, f)| (n.as_str(), r, *c, *f)).collect());
         }
     }
 }
