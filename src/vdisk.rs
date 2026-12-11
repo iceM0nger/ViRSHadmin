@@ -522,7 +522,11 @@ fn do_op(img: &Img, op: &Op, progress: &(dyn Fn(f64) + Sync)) -> Result<String> 
             let q = qinfo(img)?;
             Ok(format!("@@info {} {} {}\n{}", q.virtual_size, q.actual_size, q.snapshots, q.describe()))
         }
-        Op::Parts => parts(img),
+        Op::Parts => {
+            // the image line too: for root-owned images this is the one look
+            let head = qinfo(img).map(|q| format!("@@info {} {} {}\n{}\n", q.virtual_size, q.actual_size, q.snapshots, q.describe())).unwrap_or_default();
+            Ok(head + &parts(img)?)
+        }
         Op::Resize { bytes } => resize(img, *bytes),
         Op::Compact => compact(img),
         Op::Convert { to, dest } => {

@@ -38,7 +38,7 @@ manage your VMs from a phone or another PC.
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
 - **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…); **network cards** you can open to change the adapter, MAC and a fixed IP; **shared folders** between host and guest (virtiofs)
-- **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), plus a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
+- **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Resize** (grows the disk with its last partition and file system), **Compact**, **Convert** (qcow2 ↔ raw), **Back up** (with progress), **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), an **Info** card with partitions and used / free space, and a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
 - **Snapshots**: take, revert, delete
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
 - Delete a VM, optionally with its disk images
@@ -109,12 +109,28 @@ pala -S libguestfs
 - **Check** reads only: the image file (`qemu-img check`) and every file system on it.
 - **Fix FS** repairs the image and its file systems: ext2/3/4, XFS and FAT fully, NTFS the basics
   (then run `chkdsk /f` in Windows). Btrfs is only checked.
+- **Resize** makes the disk bigger, then grows its last partition and the file system on it
+  (NTFS, ext4, XFS, Btrfs) into the new space. Only growing: shrinking can lose data. If the last
+  partition is Windows Recovery (usual on a Windows system disk), the space is left unallocated and
+  you extend C: in Windows' Disk Management. qcow2 images with internal snapshots can't be resized
+  until those snapshots are deleted.
+- **Compact** (`virt-sparsify --in-place`) gives the space the guest has freed back to your PC;
+  nothing inside the guest changes. It says how much it saved.
+- **Convert** makes a copy in the other format (qcow2 → raw for a little more speed, raw → qcow2
+  for snapshots and a file that grows as it fills) next to the old one, and points the VM at it.
+  The old file stays until you delete it.
+- **Back up** copies the whole disk as a qcow2 file into a folder you pick (your NAS, say), named
+  `<vm>-<disk>-<date>.qcow2`, optionally compressed. A progress bar shows how far it is.
 - **Initialize** gives the disk a new, empty GPT or MBR partition table.
 - **Format** makes one partition over the whole disk with NTFS, ext4, XFS, Btrfs or FAT32, and an
   optional label. NTFS and FAT partitions are marked so Windows sees them.
+- **Info**, above the graph: format, disk size and how much it takes on your PC, snapshots and
+  backing file. **Details** adds every partition with its file system, label, and used / free space.
 - **Disk I/O**: a live read / write graph of that disk while the VM runs.
 
-Fix FS, Initialize and Format need the VM shut off. Initialize and Format only unlock once you
+Everything that changes the disk (Fix FS, Resize, Compact, Convert, Initialize, Format) needs the
+VM shut off, and so does Back up, so the copy is consistent. On qcow2 disks, Fix FS, Initialize and
+Format offer **Take a snapshot first** (on by default), so you can go back on the Snapshots tab. Initialize and Format only unlock once you
 type the disk's name (`vdb`). Take a snapshot first if the data matters. Images that belong to root
 (`/var/lib/libvirt/images`) need your password (pkexec), and `sudo ./install.sh --policy` makes the
 password window say why. Host disks passed to a VM are refused while they're mounted on your PC.

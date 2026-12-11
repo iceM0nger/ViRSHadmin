@@ -9,6 +9,12 @@ All notable changes to ViRSHadmin are listed here. The format follows
 ### Added
 
 - **Disk tools on the Devices tab:** click a VM's disk to open its drop-down with **Mount** (on this PC, in `~/mnt/virtual/<vm>-<disk>`, with Open folder; read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (image and every file system, reads only), **Fix FS** (ext2/3/4, XFS, FAT; NTFS basics; Btrfs checked only), **Initialize** (new GPT or MBR table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32 with a label). Uses libguestfs (`pala -S libguestfs`), so guest disks never touch this PC's kernel. Writing needs the VM off; erasing needs you to type the disk's name. Root-owned images go through pkexec (`virshadmin --disk-tool`), with its own password-window text
+- **Resize** in the disk drop-down: grows the disk (`qemu-img resize`), then its last partition and the NTFS, ext4, XFS or Btrfs file system on it. It only grows; it stops at a Windows Recovery partition and tells you to extend C: in Windows, and refuses qcow2 images with internal snapshots and MBR disks past 2 TiB
+- **Compact** (`virt-sparsify --in-place`): space the guest freed goes back to this PC, with before / after sizes
+- **Convert** qcow2 ↔ raw: a new file next to the old one, and the VM is pointed at it; the old file is kept
+- **Back up**: the whole disk as `<vm>-<disk>-<date>.qcow2` in a folder you pick, optionally compressed, with a progress bar (also through the root helper)
+- **Info** card above the graph: format, size, room taken on this PC, snapshots, backing file; **Details** lists partitions with file system, label, used and free
+- **Take a snapshot first** switch in the Fix FS, Initialize and Format dialogs on qcow2 disks (on by default)
 - **Disk I/O graph** at the bottom of every disk's drop-down: that disk's live read and write
 - A VM won't start while one of its disks is mounted on this PC
 
