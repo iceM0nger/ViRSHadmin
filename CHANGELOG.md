@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.23] - 2026-12-11
 
 ### Added
 - **Network cards open up:** click a card on the Devices tab to change it in place
@@ -214,6 +214,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.23]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.23
 [0.1.22]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.22
 [0.1.21]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.21
 [0.1.20]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.20
