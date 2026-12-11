@@ -4,6 +4,17 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.0.2] - 2026-12-11
+
+### Added
+- **Settings** dialog (☰ → Settings, `Ctrl+,`)
+- Background opacity slider (30–100 %), applied live and remembered. Only the window's own backgrounds turn see-through; text, cards and dialogs stay solid
+- Window blur section that shows the window class to add to KDE's **Better Blur DX** force-blur list, with copy buttons: `io.github.icem0nger.ViRSHadmin` on Wayland, `virshadmin` on X11/XWayland. The one in use is marked
+- Theme picker in Settings (the ☰ → Theme menu still works)
+
+### Changed
+- The X11 window class is now always `virshadmin`, no matter how the binary is started
+
 ## [0.0.1] - 2026-12-11
 
 First release.
@@ -24,4 +35,5 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.0.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.2
 [0.0.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.1

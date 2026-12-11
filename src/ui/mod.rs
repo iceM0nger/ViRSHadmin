@@ -1,6 +1,7 @@
 //! Main window: connection picker + VM list on the left, VM details on the right.
 
 pub mod dialogs;
+pub mod settings;
 pub mod vm_page;
 
 use std::cell::{Cell, RefCell};
@@ -367,6 +368,9 @@ pub fn build(application: &adw::Application) {
     menu.append(Some("Add connection…"), Some("win.add-conn"));
     menu.append(Some("Remove this connection"), Some("win.remove-conn"));
     menu.append(Some("Reconnect"), Some("win.reconnect"));
+    let prefs = gio::Menu::new();
+    prefs.append(Some("Settings"), Some("win.settings"));
+    menu.append_section(None, &prefs);
     let theme = gio::Menu::new();
     theme.append(Some("Follow system"), Some("win.theme::system"));
     theme.append(Some("Light"), Some("win.theme::light"));
@@ -505,6 +509,7 @@ pub fn build(application: &adw::Application) {
         });
         window.add_action(&tab);
     }
+    add_action("settings", Box::new(|app| settings::show(app)));
     add_action("add-conn", Box::new(|app| dialogs::add_connection(app)));
     add_action(
         "remove-conn",
@@ -560,6 +565,8 @@ pub fn build(application: &adw::Application) {
         });
         window.add_action(&act);
     }
+
+    settings::init(&app);
 
     // connection list
     app.reload_conn_model();

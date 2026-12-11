@@ -1,6 +1,6 @@
 # ViRSHadmin
 
-![version](https://img.shields.io/badge/version-0.0.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.0.2-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have to touch domain XML.
 (It's still there in the **XML** tab, for when you want it.)
@@ -14,10 +14,19 @@ ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have 
 - **Snapshots**: take, revert, delete
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
 - Delete a VM, optionally with its disk images
-- Light / dark / follow-system theme (☰ → Theme), saved between runs
+- Light / dark / follow-system theme, saved between runs
+- **Settings** (`Ctrl+,`): background opacity slider, and the window class for compositor blur
+
+## Blur (KDE Better Blur DX)
+1. ViRSHadmin → Settings → set **Background opacity** below 100 %.
+2. System Settings → Desktop Effects → Better Blur DX → **Force blur** → add the window class:
+   - Wayland: `io.github.icem0nger.ViRSHadmin`
+   - X11 / XWayland: `virshadmin`
+
+   Settings shows both with copy buttons and marks the one your session uses.
 - Edits only change the XML elements they touch, so anything custom in your XML stays as it was
 
-Shortcuts: `Ctrl+N` new VM · `F5` refresh · `Alt+1…5` tabs
+Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…5` tabs
 
 ## Build (Arch)
 ```bash

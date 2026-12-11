@@ -17,6 +17,9 @@ pub struct Config {
     /// "system" | "light" | "dark"
     #[serde(default)]
     pub theme: Option<String>,
+    /// window background opacity, 0.3..=1.0
+    #[serde(default)]
+    pub opacity: Option<f64>,
 }
 
 fn path() -> PathBuf {
