@@ -4,6 +4,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- The window remembers its size and whether it was maximized. It's saved shortly after you resize and again when you close or quit, so it's also kept after a logout or crash
+
 ## [0.1.6] - 2026-12-11
 
 ### Added

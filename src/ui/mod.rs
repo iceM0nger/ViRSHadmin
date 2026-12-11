@@ -174,7 +174,27 @@ impl App {
     }
 
     /// Hide the window but keep running (tray + web UI).
+    /// Remember the window size and maximized state for the next start.
+    pub fn save_geometry(&self) {
+        if !self.window.is_visible() {
+            return;
+        }
+        // default_size follows the user's resizes and stays the
+        // un-maximized size while maximized
+        let (w, h) = self.window.default_size();
+        let max = self.window.is_maximized();
+        let mut c = self.config.borrow_mut();
+        let (w, h) = (Some(w).filter(|v| *v > 0), Some(h).filter(|v| *v > 0));
+        if (c.window_width, c.window_height, c.window_maximized) != (w.or(c.window_width), h.or(c.window_height), max) {
+            c.window_width = w.or(c.window_width);
+            c.window_height = h.or(c.window_height);
+            c.window_maximized = max;
+            c.save();
+        }
+    }
+
     pub fn hide_to_tray(&self) {
+        self.save_geometry();
         self.window.set_visible(false);
         if !self.told_tray.replace(true) {
             let n = gtk::gio::Notification::new("ViRSHadmin is still running");
@@ -187,6 +207,7 @@ impl App {
     }
 
     pub fn quit(&self) {
+        self.save_geometry();
         self.stop_web();
         if let Some(t) = self.tray.borrow_mut().take() {
             tray::shutdown(t);
@@ -487,13 +508,15 @@ pub fn build(application: &adw::Application) {
         gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 
+    let config = Config::load();
     let window = adw::ApplicationWindow::builder()
         .application(application)
         .title("ViRSHadmin")
-        .default_width(1180)
-        .default_height(760)
+        .default_width(config.window_width.unwrap_or(1180).clamp(360, 10000))
+        .default_height(config.window_height.unwrap_or(760).clamp(400, 10000))
         .width_request(360)
         .height_request(400)
+        .maximized(config.window_maximized)
         .build();
 
     // ---- sidebar
@@ -571,7 +594,6 @@ pub fn build(application: &adw::Application) {
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&split));
     toasts.set_vexpand(true);
-    let config = Config::load();
     let banner = banner::new();
     banner.root.set_visible(config.show_banner);
     let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -758,6 +780,25 @@ pub fn build(application: &adw::Application) {
     // web UI runs alongside the window (Settings → Web UI, or --no-web to skip)
     if !NO_WEB.with(|n| n.get()) {
         app.start_web();
+    }
+    // remember the size shortly after resizing stops (also survives logout/crash)
+    {
+        let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
+        for prop in ["default-width", "default-height", "maximized"] {
+            let app = app.clone();
+            let pending = pending.clone();
+            window.connect_notify_local(Some(prop), move |_, _| {
+                if let Some(id) = pending.borrow_mut().take() {
+                    id.remove();
+                }
+                let app = app.clone();
+                let p2 = pending.clone();
+                *pending.borrow_mut() = Some(glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                    p2.borrow_mut().take();
+                    app.save_geometry();
+                }));
+            });
+        }
     }
     {
         let app = app.clone();

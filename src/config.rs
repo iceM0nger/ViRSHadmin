@@ -30,6 +30,13 @@ pub struct Config {
     pub build_seen: String,
     #[serde(default)]
     pub build_runs: u32,
+    /// last window size (not maximized) and whether it was maximized
+    #[serde(default)]
+    pub window_width: Option<i32>,
+    #[serde(default)]
+    pub window_height: Option<i32>,
+    #[serde(default)]
+    pub window_maximized: bool,
     /// closing the window hides it to the tray (when there is a tray)
     #[serde(default = "yes")]
     pub close_to_tray: bool,
