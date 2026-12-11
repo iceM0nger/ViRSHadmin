@@ -424,6 +424,26 @@ fn push_device(root: &mut Element, xml: &str) -> Result<()> {
     Ok(())
 }
 
+/// Point disk `target` (vda…) at another image file of format `fmt`.
+pub fn set_disk_file(root: &mut Element, target: &str, path: &str, fmt: &str) -> Result<()> {
+    let devs = devices_mut(root);
+    let disk = devs
+        .children
+        .iter_mut()
+        .filter_map(|n| n.as_mut_element())
+        .filter(|e| e.name == "disk")
+        .find(|e| child(e, "target").and_then(|t| t.attributes.get("dev")).is_some_and(|d| d == target))
+        .ok_or_else(|| anyhow!("no disk {target}"))?;
+    if disk.attributes.get("type").map(String::as_str) != Some("file") {
+        bail!("{target} isn't an image file");
+    }
+    child_mut_or_create(disk, "source").attributes.insert("file".into(), path.into());
+    let drv = child_mut_or_create(disk, "driver");
+    drv.attributes.entry("name".into()).or_insert_with(|| "qemu".into());
+    drv.attributes.insert("type".into(), fmt.into());
+    Ok(())
+}
+
 /// Pick the next free target name for a bus, e.g. vda -> vdb.
 pub fn next_target(cfg: &VmConfig, bus: &str) -> String {
     let prefix = match bus {
@@ -739,6 +759,15 @@ pub fn new_vm_xml(v: &NewVm) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disk_file_moves() {
+        let mut r = Element::parse("<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/a.qcow2'/><target dev='vdb' bus='virtio'/></disk></devices></domain>".as_bytes()).unwrap();
+        set_disk_file(&mut r, "vdb", "/a.raw", "raw").unwrap();
+        let x = to_string(&r);
+        assert!(x.contains("file=\"/a.raw\"") && x.contains("type=\"raw\""), "{x}");
+        assert!(set_disk_file(&mut r, "vdz", "/b", "raw").is_err());
+    }
+
     #[test]
     fn nic_edit_and_shared_folder() {
         let mut root = parse("<domain type='kvm'><name>x</name><devices><interface type='network'><mac address='52:54:00:aa:bb:cc'/><source network='default'/><model type='e1000e'/><boot order='2'/></interface></devices></domain>").unwrap();

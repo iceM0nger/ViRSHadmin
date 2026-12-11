@@ -104,7 +104,7 @@ impl Ui {
         self.show(&format!("{what}{}", if root { " (asking for your password: the image belongs to root)" } else { "" }), false);
         let (img, me) = (self.img.clone(), self.clone());
         glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || vdisk::run(&img, &op)).await.unwrap_or_else(|_| Err(anyhow::anyhow!("worker thread panicked")));
+            let r = gio::spawn_blocking(move || vdisk::run(&img, &op, &|_| {})).await.unwrap_or_else(|_| Err(anyhow::anyhow!("worker thread panicked")));
             me.busy(false);
             match r {
                 Ok(t) => me.show(&t, false),
