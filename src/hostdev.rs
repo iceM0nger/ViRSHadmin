@@ -200,20 +200,14 @@ pub fn read_gpus() -> Vec<(Gpu, Option<f64>, Option<f64>, Option<f64>)> {
                     let kind = if small_vram || d.join("boot_vga").exists() && vendor == "AMD" && small_vram { "integrated graphics" } else { "graphics" };
                     format!("{kind} ({})", did.trim_start_matches("0x"))
                 });
-            let link = match (read(d.join("current_link_speed")), read(d.join("current_link_width"))) {
-                (Some(s), Some(w)) if !s.starts_with("Unknown") && w != "0" => {
-                    let pcie = match s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
-                        Some(v) if v >= 64.0 => "PCIe 6.0",
-                        Some(v) if v >= 32.0 => "PCIe 5.0",
-                        Some(v) if v >= 16.0 => "PCIe 4.0",
-                        Some(v) if v >= 8.0 => "PCIe 3.0",
-                        Some(_) => "PCIe",
-                        None => "PCIe",
-                    };
-                    format!("{pcie} x{w}")
-                }
-                _ => String::new(),
-            };
+            // the slot (the bridge above the card) can limit the link too
+            let slot = fs::canonicalize(&d).ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+            let rd = |dir: &Path, f: &str| read(dir.join(f)).unwrap_or_default();
+            let link = pcie_link(
+                (&rd(&d, "current_link_speed"), &rd(&d, "current_link_width")),
+                (&rd(&d, "max_link_speed"), &rd(&d, "max_link_width")),
+                slot.as_ref().map(|s| (rd(s, "max_link_speed"), rd(s, "max_link_width"))).as_ref().map(|(a, b)| (a.as_str(), b.as_str())),
+            );
             let mut g = Gpu { pci: pci.clone(), name, vendor, driver: driver.clone(), card, link, ..Default::default() };
             let (mut busy, mut memp, mut watts) = (None, None, None);
             if driver == "vfio-pci" {
@@ -274,6 +268,47 @@ pub fn read_gpus() -> Vec<(Gpu, Option<f64>, Option<f64>, Option<f64>)> {
             (g, busy, memp, watts)
         })
         .collect()
+}
+
+/// "16.0 GT/s PCIe" -> 16.0
+fn gts(s: &str) -> Option<f64> {
+    s.split_whitespace().next()?.parse().ok().filter(|v: &f64| *v > 0.0)
+}
+
+/// GT/s -> PCIe generation ("4.0")
+fn pcie_gen(gts: f64) -> &'static str {
+    match gts {
+        v if v >= 64.0 => "6.0",
+        v if v >= 32.0 => "5.0",
+        v if v >= 16.0 => "4.0",
+        v if v >= 8.0 => "3.0",
+        v if v >= 5.0 => "2.0",
+        _ => "1.0",
+    }
+}
+
+/// The link right now and what it can do: (speed, width) pairs as sysfs
+/// gives them, for the card now, the card's maximum and the slot's maximum.
+/// GPUs drop to a slower link when idle, so "now" is often below max.
+pub fn pcie_link(now: (&str, &str), card: (&str, &str), slot: Option<(&str, &str)>) -> String {
+    let (Some(ns), Ok(nw)) = (gts(now.0), now.1.parse::<u32>()) else { return String::new() };
+    if nw == 0 {
+        return String::new();
+    }
+    let cs = gts(card.0).unwrap_or(ns);
+    let cw = card.1.parse::<u32>().unwrap_or(nw);
+    let (ss, sw) = slot.map(|s| (gts(s.0).unwrap_or(cs), s.1.parse::<u32>().unwrap_or(cw))).unwrap_or((cs, cw));
+    // the best this card can get in this slot
+    let (ms, mw) = (cs.min(ss), cw.min(sw));
+    let mut out = if ns >= ms && nw >= mw {
+        format!("PCIe {} x{nw}", pcie_gen(ns))
+    } else {
+        format!("PCIe {} x{nw} now · {} x{mw} max (slows down when idle)", pcie_gen(ns), pcie_gen(ms))
+    };
+    if ss < cs || sw < cw {
+        out.push_str(&format!(" · slot limits it: the card does {} x{cw}", pcie_gen(cs)));
+    }
+    out
 }
 
 /// A PCI device on this PC: its name and the driver bound right now.
@@ -583,6 +618,17 @@ mod tests {
         let (w, h, hz) = e.native.unwrap();
         assert_eq!((w, h), (3440, 1440));
         assert!(hz > 59.0 && hz < 61.0, "{hz}");
+    }
+
+    #[test]
+    fn pcie_now_and_max() {
+        let g5 = ("32.0 GT/s PCIe", "16");
+        // the user's RTX 5080 idling in a 5.0 x16 slot
+        assert_eq!(pcie_link(("16.0 GT/s PCIe", "16"), g5, Some(g5)), "PCIe 4.0 x16 now · 5.0 x16 max (slows down when idle)");
+        assert_eq!(pcie_link(g5, g5, Some(g5)), "PCIe 5.0 x16");
+        // 5.0 card in a 4.0 x8 slot, running flat out
+        assert_eq!(pcie_link(("16.0 GT/s PCIe", "8"), g5, Some(("16.0 GT/s PCIe", "8"))), "PCIe 4.0 x8 · slot limits it: the card does 5.0 x16");
+        assert_eq!(pcie_link(("Unknown", "0"), g5, None), "");
     }
 
     #[test]

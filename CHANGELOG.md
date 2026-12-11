@@ -4,6 +4,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- GPU cards showed only the PCIe link of the moment, so an idle PCIe 5.0 card read "PCIe 4.0 x16". GPUs slow the link down when idle to save power, so the card now shows both: "PCIe 4.0 x16 now · 5.0 x16 max (slows down when idle)". It also warns when the slot holds the card back (for example a 5.0 card in a 4.0 or x8 slot)
+
 ## [0.1.9] - 2026-12-11
 
 ### Added
