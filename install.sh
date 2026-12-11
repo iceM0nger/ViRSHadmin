@@ -3,6 +3,8 @@
 #   ./install.sh               -> for you, into ~/.local (no root): app, launcher entry, icon
 #   sudo ./install.sh --system -> system wide, into /usr/local, plus the web UI server
 #                                 service (virshadmin-web) and its "virshadmin" user
+#   sudo ./install.sh --policy -> only the password-window text for your ~/.local copy
+#                                 (so it says why it asks when you show root's disk activity)
 #   ./install.sh --uninstall   (add --system for the system-wide copy)
 set -euo pipefail
 
@@ -12,11 +14,13 @@ cd "$(dirname "$0")"
 prefix="${HOME}/.local"
 system=0
 uninstall=0
+policy_only=0
 for arg in "$@"; do
     case "$arg" in
         --system) prefix=/usr/local; system=1 ;;
         --uninstall) uninstall=1 ;;
-        -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+        --policy) policy_only=1 ;;
+        -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
         *) echo "unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -29,6 +33,21 @@ sysusers=/etc/sysusers.d/virshadmin.conf
 # left over from 0.1.0, which had a per-user service instead of the tray
 old_user_unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/virshadmin-web.service"
 autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$APP_ID.desktop"
+policy=/usr/share/polkit-1/actions/$APP_ID.policy
+
+# the polkit action: the password window then says why it's asked
+install_policy() {
+    install -Dm644 "data/$APP_ID.policy" "$policy"
+    sed -i "s|@BIN@|$1|" "$policy"
+    echo "Password window text installed for $1"
+}
+
+if [ "$policy_only" = 1 ]; then
+    [ "$(id -u)" = 0 ] || { echo "run it with sudo: sudo ./install.sh --policy" >&2; exit 1; }
+    user_home=$(getent passwd "${SUDO_USER:-root}" | cut -d: -f6)
+    install_policy "$user_home/.local/bin/virshadmin"
+    exit 0
+fi
 
 refresh() {
     command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
@@ -47,7 +66,7 @@ remove_old_user_unit() {
 if [ "$uninstall" = 1 ]; then
     if [ "$system" = 1 ]; then
         systemctl disable --now virshadmin-web.service 2>/dev/null || true
-        rm -fv "$unit" "$sysusers"
+        rm -fv "$unit" "$sysusers" "$policy"
         systemctl daemon-reload 2>/dev/null || true
         echo "Kept the virshadmin user and /var/lib/virshadmin (remove with: userdel virshadmin; rm -r /var/lib/virshadmin)"
     else
@@ -80,6 +99,7 @@ install -Dm644 "data/icons/$APP_ID.svg" "$icon"
 refresh
 
 if [ "$system" = 1 ]; then
+    install_policy "$bin"
     install -Dm644 data/virshadmin.sysusers "$sysusers"
     install -Dm644 data/virshadmin-web.service "$unit"
     sed -i "s|^ExecStart=[^ ]*|ExecStart=$bin|" "$unit"
@@ -95,6 +115,7 @@ else
     remove_old_user_unit
     echo "Installed ViRSHadmin to $prefix"
     echo "Keep the web UI up after login: Settings → Running in the background → Start with the desktop"
+    [ -f "$policy" ] || echo "Optional: sudo ./install.sh --policy   # the password window then says why ViRSHadmin asks (Disks → Show all programs)"
     case ":$PATH:" in
         *":$prefix/bin:"*) ;;
         *) echo "Note: $prefix/bin is not on your PATH, so the launcher may not find virshadmin." ;;

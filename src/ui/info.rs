@@ -26,6 +26,10 @@ pub struct InfoView {
     disk_detail: ListDetail,
     /// programs and files moving data, sampled only while Disks is open
     disk_io: RefCell<crate::diskio::Sampler>,
+    /// the read-only root helper (pkexec), while "Show all programs" is on
+    root_io: RefCell<Option<crate::diskio::RootIo>>,
+    root_btn: gtk::Button,
+    root_note: gtk::Label,
     /// the latest samples, so an opened GPU view starts filled
     last: RefCell<Option<History>>,
     anim: RefCell<Option<adw::TimedAnimation>>,
@@ -486,7 +490,11 @@ impl InfoView {
             d.set_visible(false);
             root.add_overlay(d);
         }
-        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, disk_io: Default::default(), last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        let root_btn = gtk::Button::builder().label("Show all programs").css_classes(["pill", "small"]).valign(gtk::Align::Center).build();
+        disk_detail.head.append(&root_btn);
+        let root_note = gtk::Label::builder().css_classes(["caption", "dim-label"]).xalign(0.0).wrap(true).use_markup(true).build();
+        disk_detail.root.insert_child_after(&root_note, Some(&disk_detail.head));
+        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, disk_io: Default::default(), root_io: Default::default(), root_btn, root_note, last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
         {
             // the whole Cores card opens it
             let card = &v.live.cores.root;
@@ -528,6 +536,22 @@ impl InfoView {
                     }
                 });
             }
+            // "Show all programs": start or stop the root helper
+            let w = Rc::downgrade(&v);
+            v.root_btn.connect_clicked(move |_| {
+                let Some(v) = w.upgrade() else { return };
+                if v.root_io.borrow_mut().take().is_none() {
+                    match crate::diskio::RootIo::start() {
+                        Ok(r) => *v.root_io.borrow_mut() = Some(r),
+                        Err(e) => {
+                            v.root_ui(Some(&e));
+                            return;
+                        }
+                    }
+                }
+                v.root_ui(None);
+            });
+            v.root_ui(None);
             let w = Rc::downgrade(&v);
             *v.live.on_gpu.borrow_mut() = Some(Rc::new(move |i| {
                 if let Some(v) = w.upgrade() {
@@ -604,12 +628,38 @@ impl InfoView {
         }
     }
 
+    /// The "Show all programs" button and the line under the Disks header.
+    fn root_ui(&self, error: Option<&str>) {
+        use crate::diskio::RootState;
+        let state = self.root_io.borrow().as_ref().map(|r| r.state());
+        let (btn, note) = match state {
+            None => (
+                "Show all programs",
+                "Only your own programs are listed. Programs run by root (system updates, backups, services) are hidden. \
+                 <b>Show all programs</b> asks for your password once, for a small helper that only reads, \
+                 changes nothing, and stops when you close this view."
+                    .to_string(),
+            ),
+            Some(RootState::Asking) => ("Cancel", "Waiting for your password: it's only so the helper can see root's programs too (read-only).".to_string()),
+            Some(RootState::Running) => ("Hide root's programs", "<b>Showing all programs</b>, root's too, through the read-only helper. It stops when you close this view.".to_string()),
+            Some(RootState::Failed(_)) => ("Show all programs", String::new()),
+        };
+        self.root_btn.set_label(btn);
+        match error {
+            Some(e) => self.root_note.set_markup(&format!("<span foreground=\"#e01b24\">{}</span> · showing only your own programs", glib::markup_escape_text(e))),
+            None => self.root_note.set_markup(&note),
+        }
+    }
+
     /// Open (or close) the Network (0) or Disks (1) view.
     fn open_list(self: &Rc<Self>, which: u8, open: bool) {
         if open {
             if let Some(h) = self.last.borrow().as_ref() {
                 self.fill_lists(h, Some(which));
             }
+        }
+        if which == 1 && !open && self.root_io.borrow_mut().take().is_some() {
+            self.root_ui(None); // the root helper stops with the view
         }
         let (d, back, card) = if which == 0 {
             (self.net_detail.root.clone(), self.net_detail.close.clone(), self.live.net.root.clone())
@@ -627,7 +677,19 @@ impl InfoView {
         }
         if only == Some(1) || self.disk_detail.root.is_visible() {
             let names: Vec<String> = h.disks.iter().map(|d| d.name.clone()).collect();
-            let who = self.disk_io.borrow_mut().sample(&names);
+            use crate::diskio::RootState;
+            let state = self.root_io.borrow().as_ref().map(|r| r.state());
+            if let Some(RootState::Failed(e)) = &state {
+                self.root_io.borrow_mut().take();
+                self.root_ui(Some(e));
+            } else if state.is_some() {
+                self.root_ui(None);
+            }
+            let from_root = self.root_io.borrow_mut().as_mut().and_then(|r| r.query(&names));
+            let who = match from_root {
+                Some(a) => a,
+                None => self.disk_io.borrow_mut().sample(&names),
+            };
             let (sum, items) = disk_items(h, &who);
             self.disk_detail.set(&sum, &items);
         }

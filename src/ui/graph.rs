@@ -957,6 +957,8 @@ pub struct DetailItem {
 pub struct ListDetail {
     pub root: gtk::Box,
     pub close: gtk::Button,
+    /// the header row (back, icon, title, summary) for extra buttons
+    pub head: gtk::Box,
     summary: gtk::Label,
     flow: gtk::FlowBox,
     cards: RefCell<Vec<(String, Graph)>>,
@@ -976,7 +978,7 @@ impl ListDetail {
         let flow = big_flow(2);
         let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&flow).build();
         root.append(&scroll);
-        ListDetail { root, close, summary, flow, cards: RefCell::default() }
+        ListDetail { root, close, head, summary, flow, cards: RefCell::default() }
     }
 
     pub fn set(&self, summary: &str, items: &[DetailItem]) {

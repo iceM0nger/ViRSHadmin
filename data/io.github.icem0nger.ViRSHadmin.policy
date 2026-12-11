@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Makes the password window say why ViRSHadmin asks. install.sh puts the
+     real path of virshadmin in place of @BIN@. -->
+<policyconfig>
+  <vendor>ViRSHadmin</vendor>
+  <vendor_url>https://github.com/iceM0nger/ViRSHadmin</vendor_url>
+  <icon_name>io.github.icem0nger.ViRSHadmin</icon_name>
+  <action id="io.github.icem0nger.ViRSHadmin.disk-activity">
+    <description>See every program's disk activity</description>
+    <message>ViRSHadmin asks for your password to show which programs run by root (system updates, backups, services) are reading and writing your disks. It only reads, changes nothing, and stops when you close the Disks view.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BIN@</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--io-helper</annotate>
+  </action>
+</policyconfig>

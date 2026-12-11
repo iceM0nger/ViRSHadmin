@@ -1,14 +1,19 @@
 //! Who is using each disk right now: programs with disk traffic, and the
 //! files they're moving (from /proc/<pid>/io, fd and fdinfo positions).
 //! Only processes this user may read are seen, so root's work (a package
-//! update, a backup run as root) doesn't show here.
+//! update, a backup run as root) doesn't show, unless you start the root
+//! helper: the same binary run as `virshadmin --io-helper` through pkexec.
+//! It only reads /proc and prints what it sees; it can't change anything.
 
 use std::collections::HashMap;
 use std::fs;
-use std::time::Instant;
+use std::io::{BufRead, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// One file a program is reading or writing.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FileIo {
     pub path: String,
     pub writing: bool,
@@ -20,7 +25,7 @@ pub struct FileIo {
 }
 
 /// One program with disk traffic.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProcIo {
     pub pid: u32,
     pub name: String,
@@ -177,6 +182,130 @@ impl Sampler {
     }
 }
 
+pub type Activity = HashMap<String, Vec<ProcIo>>;
+
+/// A disk name we accept from the app: sda, nvme0n1, mmcblk0, dm-0…
+pub fn valid_disk(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `virshadmin --io-helper`, run as root by pkexec. Reads the disk names
+/// on stdin (one line, space separated, whenever they change), prints one
+/// JSON line of activity a second, and quits when stdin closes (the app
+/// stopped it or went away). Read-only: nothing it's told is a path or a
+/// command.
+pub fn helper_main() -> ! {
+    let disks: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let disks = disks.clone();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { break };
+                *disks.lock().unwrap() = line.split_whitespace().filter(|n| valid_disk(n)).take(256).map(str::to_string).collect();
+            }
+            std::process::exit(0);
+        });
+    }
+    let mut s = Sampler::default();
+    let mut out = std::io::stdout().lock();
+    loop {
+        let names = disks.lock().unwrap().clone();
+        let a = s.sample(&names);
+        let line = serde_json::to_string(&a).unwrap_or_else(|_| "{}".into());
+        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+            std::process::exit(0);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RootState {
+    /// pkexec is asking for the password
+    Asking,
+    Running,
+    Failed(String),
+}
+
+/// The app's end of the root helper.
+pub struct RootIo {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    sent: String,
+    shared: Arc<Mutex<(RootState, Option<Activity>)>>,
+}
+
+impl RootIo {
+    /// Start the helper through pkexec; the desktop asks for the password.
+    /// (VIRSHADMIN_IO_HELPER_DIRECT=1 runs it without pkexec, for testing.)
+    pub fn start() -> Result<RootIo, String> {
+        let exe = std::env::current_exe().map_err(|e| format!("can't find myself: {e}"))?;
+        let mut cmd = if std::env::var_os("VIRSHADMIN_IO_HELPER_DIRECT").is_some() {
+            Command::new(&exe)
+        } else {
+            let mut c = Command::new("pkexec");
+            c.arg(&exe);
+            c
+        };
+        let mut child = cmd
+            .arg("--io-helper")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "pkexec isn't installed (it comes with polkit: pala -S polkit)".to_string() } else { format!("running pkexec: {e}") })?;
+        let stdout = child.stdout.take().ok_or("no pipe")?;
+        let shared: Arc<Mutex<(RootState, Option<Activity>)>> = Arc::new(Mutex::new((RootState::Asking, None)));
+        {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let mut got = false;
+                for line in std::io::BufReader::new(stdout).lines() {
+                    let Ok(line) = line else { break };
+                    if let Ok(a) = serde_json::from_str::<Activity>(&line) {
+                        got = true;
+                        *shared.lock().unwrap() = (RootState::Running, Some(a));
+                    }
+                }
+                let mut g = shared.lock().unwrap();
+                g.1 = None;
+                g.0 = RootState::Failed(if got { "the root helper stopped".into() } else { "no password given, or polkit said no".into() });
+            });
+        }
+        Ok(RootIo { stdin: child.stdin.take(), child: Some(child), sent: String::new(), shared })
+    }
+
+    pub fn state(&self) -> RootState {
+        self.shared.lock().unwrap().0.clone()
+    }
+
+    /// Tell it the disks (when they change) and take its latest numbers.
+    pub fn query(&mut self, disks: &[String]) -> Option<Activity> {
+        let line = disks.join(" ");
+        if line != self.sent {
+            if let Some(w) = self.stdin.as_mut() {
+                let _ = writeln!(w, "{line}").and_then(|_| w.flush());
+            }
+            self.sent = line;
+        }
+        self.shared.lock().unwrap().1.clone()
+    }
+}
+
+impl Drop for RootIo {
+    /// Closing its stdin makes the helper quit (we can't signal a root
+    /// process); reap it in the background.
+    fn drop(&mut self) {
+        self.stdin.take();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill(); // works while pkexec still waits for the password
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +325,6 @@ mod tests {
         assert_eq!(disk_of("/home/me/movie.mkv", &m), Some("nvme0n1"));
         assert_eq!(disk_of("/home/me/mnt/big disk/movie.mkv", &m), Some("sdb"));
         assert_eq!(disk_of("/home/me/mnt/big diskette/x", &m), Some("nvme0n1"));
+        assert!(valid_disk("nvme0n1") && valid_disk("dm-0") && !valid_disk("../etc") && !valid_disk("a b") && !valid_disk(""));
     }
 }

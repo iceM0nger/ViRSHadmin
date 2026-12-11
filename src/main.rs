@@ -53,6 +53,10 @@ fn die(msg: &str) -> ! {
 }
 
 fn parse_cli() -> Cli {
+    // the read-only root helper for the Disks view (started by pkexec): no GTK, no config
+    if std::env::args().nth(1).as_deref() == Some("--io-helper") {
+        diskio::helper_main();
+    }
     let mut c = Cli { web_only: false, no_web: false, hidden: false, set_password: false, port: None, lan: false, uri: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
