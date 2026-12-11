@@ -254,7 +254,7 @@ impl Live {
 
 /// Let the page grow wider than libadwaita's usual 600 px, so graph cards
 /// sit two per row (the page's own clamp has no setter in libadwaita 1.5).
-fn widen(w: &gtk::Widget, max: i32) {
+pub fn widen(w: &gtk::Widget, max: i32) {
     if let Some(c) = w.downcast_ref::<adw::Clamp>() {
         c.set_maximum_size(max);
         c.set_tightening_threshold(max * 3 / 4);

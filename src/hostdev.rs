@@ -276,6 +276,74 @@ pub fn read_gpus() -> Vec<(Gpu, Option<f64>, Option<f64>, Option<f64>)> {
         .collect()
 }
 
+/// A PCI device on this PC: its name and the driver bound right now.
+pub fn pci_info(addr: &str) -> Option<crate::vminfo::DevInfo> {
+    let d = Path::new("/sys/bus/pci/devices").join(addr);
+    if !d.exists() {
+        return None;
+    }
+    let (v, dev) = (read(d.join("vendor"))?, read(d.join("device"))?);
+    let driver = fs::read_link(d.join("driver")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+    // brand-new NVIDIA cards may be missing from pci.ids: ask the driver
+    let nv = (v == "0x10de" && driver.starts_with("nvidia")).then(nvidia).flatten().and_then(|m| m.get(addr).map(|s| s.name.clone()));
+    let name = nv
+        .or_else(|| {
+            pci_name(&v, &dev).map(|(vn, dn)| {
+                let short = vn.split_whitespace().next().unwrap_or("").trim_end_matches(',');
+                let m = marketing(&dn);
+                if m.to_lowercase().contains(&short.to_lowercase()) { m } else { format!("{short} {m}") }
+            })
+        })
+        .unwrap_or_else(|| {
+            let class = read(d.join("class")).unwrap_or_default();
+            let kind = match &class[..class.len().min(6)] {
+                "0x0300" | "0x0302" | "0x0380" => "graphics card",
+                "0x0403" => "audio device (often the GPU's HDMI sound)",
+                "0x0c03" => "USB controller",
+                "0x0108" => "NVMe drive",
+                "0x0200" => "network card",
+                _ => "PCI device",
+            };
+            format!("{kind} {}:{}", v.trim_start_matches("0x"), dev.trim_start_matches("0x"))
+        });
+    Some(crate::vminfo::DevInfo { name, driver, present: true })
+}
+
+/// A USB device by vendor:product: its name and whether it's plugged in.
+pub fn usb_info(vendor: &str, product: &str) -> Option<crate::vminfo::DevInfo> {
+    // plugged in? the device's own strings are the best name
+    if let Ok(rd) = fs::read_dir("/sys/bus/usb/devices") {
+        for e in rd.flatten() {
+            let d = e.path();
+            if read(d.join("idVendor")).as_deref() == Some(vendor) && read(d.join("idProduct")).as_deref() == Some(product) {
+                // cheap devices often say just "COMPANY" / "USB DEVICE"
+                let real = |s: Option<String>| s.filter(|s| !generic_usb_string(s));
+                let name = match (real(read(d.join("manufacturer"))), real(read(d.join("product")))) {
+                    (Some(m), Some(p)) if !p.to_lowercase().contains(&m.to_lowercase()) => format!("{m} {p}"),
+                    (_, Some(p)) => p,
+                    (Some(m), None) => m,
+                    _ => String::new(),
+                };
+                let name = if name.is_empty() { usb_name(vendor, product).unwrap_or_default() } else { name };
+                return Some(crate::vminfo::DevInfo { name, driver: String::new(), present: true });
+            }
+        }
+    }
+    Some(crate::vminfo::DevInfo { name: usb_name(vendor, product).unwrap_or_default(), driver: String::new(), present: false })
+}
+
+fn generic_usb_string(s: &str) -> bool {
+    let l = s.trim().to_lowercase();
+    l.is_empty() || l == "company" || l.contains("usb device") || l == "generic" || l == "usb" || l == "manufacturer" || l == "product"
+}
+
+/// Name from the USB ID database (hwdata usb.ids).
+fn usb_name(vendor: &str, product: &str) -> Option<String> {
+    static DB: OnceLock<String> = OnceLock::new();
+    let db = DB.get_or_init(|| ["/usr/share/hwdata/usb.ids", "/usr/share/misc/usb.ids", "/var/lib/usbutils/usb.ids"].iter().find_map(|p| fs::read_to_string(p).ok()).unwrap_or_default());
+    lookup_pci(db, vendor, product).map(|(v, p)| format!("{} {p}", v.split_whitespace().next().unwrap_or("")))
+}
+
 // ---------------------------------------------------------------- monitors
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -515,6 +583,13 @@ mod tests {
         let (w, h, hz) = e.native.unwrap();
         assert_eq!((w, h), (3440, 1440));
         assert!(hz > 59.0 && hz < 61.0, "{hz}");
+    }
+
+    #[test]
+    fn generic_usb_strings() {
+        assert!(generic_usb_string("COMPANY"));
+        assert!(generic_usb_string("USB DEVICE"));
+        assert!(!generic_usb_string("Blue Snowball"));
     }
 
     #[test]

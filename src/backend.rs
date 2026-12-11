@@ -334,6 +334,52 @@ impl Backend {
         Ok(true)
     }
 
+    /// Live facts for the Overview tab (all best effort).
+    pub fn vm_live(&self, name: &str, xml_inactive: &str) -> crate::vminfo::Live {
+        let mut l = crate::vminfo::Live::default();
+        let Ok(d) = self.dom(name) else { return l };
+        if let Ok((_, reason)) = d.state() {
+            // Debug looks like Running(Known(Booted)): keep the last word
+            let dbg = format!("{reason:?}");
+            l.reason = dbg.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty() && *w != "Known").last().unwrap_or("").to_string();
+        }
+        l.id = d.id();
+        l.persistent = d.is_persistent().ok();
+        l.autostart = d.autostart().ok();
+        l.managed_save = d.has_managed_save(0).unwrap_or(false);
+        let active = d.is_active().unwrap_or(false);
+        // disk sizes, for every disk target in the config
+        if let Ok(root) = domxml::parse(xml_inactive) {
+            let cfg = domxml::read(&root);
+            for disk in cfg.disks.iter().filter(|x| x.device == "disk") {
+                if let Ok(b) = d.block_info(&disk.target, 0) {
+                    l.blocks.push((disk.target.clone(), b.capacity, b.allocation));
+                }
+            }
+        }
+        if active {
+            l.ips = self.ips(name);
+            // host-side device names (vnetN) only exist while running
+            if let Ok(x) = d.xml_desc(0) {
+                if let Ok(root) = domxml::parse(&x) {
+                    if let Some(devs) = root.get_child("devices") {
+                        for n in devs.children.iter().filter_map(|n| n.as_element()).filter(|e| e.name == "interface") {
+                            let mac = n.get_child("mac").and_then(|m| m.attributes.get("address")).cloned().unwrap_or_default();
+                            if let Some(t) = n.get_child("target").and_then(|t| t.attributes.get("dev")) {
+                                l.nic_dev.push((mac, t.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+            // the guest agent only answers when there's a channel for it
+            if xml_inactive.contains("org.qemu.guest_agent.0") {
+                l.hostname = d.hostname(0).ok().filter(|h| !h.is_empty());
+            }
+        }
+        l
+    }
+
     /// Guest IPs: DHCP leases first, then the guest agent.
     pub fn ips(&self, name: &str) -> Vec<String> {
         let Ok(d) = self.dom(name) else { return vec![] };

@@ -4,6 +4,19 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Overview tab: everything about the VM**, in plain words, under the live Status rows, with a copy button for forum posts:
+  - **Identity:** guest OS, UUID, why it's in its current state, transient/autostart/saved state, what happens on power-off, reboot and crash
+  - **Processor:** vCPUs, topology, CPU model and features (invtsc, nested virtualization), vCPU pinning with the CCD it lands on (3D V-Cache or higher clocks), emulator and I/O thread pinning
+  - **Memory:** size, balloon, huge pages, locked memory, memfd/shared backing
+  - **Firmware & platform:** UEFI/BIOS, Secure Boot and enrolled keys, NVRAM file, machine type, boot order, TPM, Hyper-V enlightenments, clock and timers
+  - **Storage:** every disk with its size and host usage, format, cache/io mode, TRIM and I/O thread; CD/DVD drives; virtiofs shared folders
+  - **Network:** each NIC with source, MAC, model and its host-side device
+  - **Passthrough:** PCI devices by name with the driver bound on the host right now; USB devices by name, plugged in or not, optional or required
+  - **Display & devices:** display, video, sound, input, guest agent channels, Looking Glass memory, watchdog, controllers, guest sleep
+
 ## [0.1.7] - 2026-12-11
 
 ### Added

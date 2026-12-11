@@ -5,6 +5,7 @@ mod hostdev;
 mod hostinfo;
 mod hoststats;
 mod platform;
+mod vminfo;
 mod ui;
 mod web;
 

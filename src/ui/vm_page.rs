@@ -71,9 +71,9 @@ pub struct VmPage {
     ov_mem: adw::ActionRow,
     ov_ip: adw::ActionRow,
     ov_autostart: adw::SwitchRow,
-    ov_fw: adw::ActionRow,
-    ov_machine: adw::ActionRow,
-    ov_storage: adw::ActionRow,
+    ov_page: adw::PreferencesPage,
+    ov_groups: RefCell<Vec<adw::PreferencesGroup>>,
+    ov_text: Rc<RefCell<String>>,
 
     hw_name: adw::EntryRow,
     hw_title: adw::EntryRow,
@@ -164,10 +164,7 @@ impl VmPage {
         let ov_mem = adw::ActionRow::builder().title("Memory").build();
         let ov_ip = adw::ActionRow::builder().title("IP address").subtitle_selectable(true).build();
         let ov_autostart = adw::SwitchRow::builder().title("Start with host").subtitle("Autostart when libvirt starts").build();
-        let ov_fw = adw::ActionRow::builder().title("Firmware").build();
-        let ov_machine = adw::ActionRow::builder().title("Machine").build();
-        let ov_storage = adw::ActionRow::builder().title("Storage").build();
-        for r in [&ov_state, &ov_cpu, &ov_mem, &ov_ip, &ov_fw, &ov_machine, &ov_storage] {
+        for r in [&ov_state, &ov_cpu, &ov_mem, &ov_ip] {
             r.add_css_class("property");
         }
         let g_status = adw::PreferencesGroup::builder().title("Status").build();
@@ -176,13 +173,25 @@ impl VmPage {
         g_status.add(&ov_mem);
         g_status.add(&ov_ip);
         g_status.add(&ov_autostart);
-        let g_sys = adw::PreferencesGroup::builder().title("System").build();
-        g_sys.add(&ov_fw);
-        g_sys.add(&ov_machine);
-        g_sys.add(&ov_storage);
+        let ov_text: Rc<RefCell<String>> = Rc::default();
+        let ov_copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy everything about this VM as text (for forum posts and bug reports)")
+            .css_classes(["flat"])
+            .build();
+        {
+            let t = ov_text.clone();
+            ov_copy.connect_clicked(move |b| {
+                b.clipboard().set_text(&t.borrow());
+                if let Some(o) = b.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+                    o.add_toast(adw::Toast::new("VM details copied"));
+                }
+            });
+        }
+        g_status.set_header_suffix(Some(&ov_copy));
         let ov_page = adw::PreferencesPage::new();
         ov_page.add(&g_status);
-        ov_page.add(&g_sys);
+        super::info::widen(ov_page.upcast_ref(), 900);
         stack.add_titled_with_icon(&ov_page, Some("overview"), "Overview", "speedometer-symbolic");
 
         // ---------------------------------------------------- hardware
@@ -304,9 +313,9 @@ impl VmPage {
             ov_mem,
             ov_ip,
             ov_autostart,
-            ov_fw,
-            ov_machine,
-            ov_storage,
+            ov_page,
+            ov_groups: RefCell::default(),
+            ov_text,
             hw_name,
             hw_title,
             hw_desc,
@@ -466,11 +475,18 @@ impl VmPage {
             move |b| {
                 let xml = b.xml(&name)?;
                 let snaps = b.snapshots(&name).unwrap_or_default();
-                let ips = b.ips(&name);
-                Ok((name, xml, snaps, ips))
+                let live = b.vm_live(&name, &xml);
+                let ips = live.ips.clone();
+                // names of passed-through devices, read on this PC (only meaningful when local)
+                let local = crate::hostinfo::is_local_uri(&b.uri);
+                let devs = if local { DevNames::read(&xml) } else { DevNames::default() };
+                Ok((name, xml, snaps, ips, live, devs, local))
             },
             |app, r| match r {
-                Ok((name, xml, snaps, ips)) if name == app.vm.name() => app.vm.fill(app, &xml, snaps, ips),
+                Ok((name, xml, snaps, ips, live, devs, local)) if name == app.vm.name() => {
+                    app.vm.fill(app, &xml, snaps, ips);
+                    app.vm.fill_overview(app, live, devs, local);
+                }
                 Ok(_) => {}
                 Err(e) => app.error("Loading VM", &e),
             },
@@ -488,16 +504,7 @@ impl VmPage {
         self.xml_view.buffer().set_text(xml);
 
         self.ov_ip.set_subtitle(&if ips.is_empty() { "—".to_string() } else { ips.join(", ") });
-        self.ov_fw.set_subtitle(&fw_label(&cfg));
         self.hw_fw.set_subtitle(&format!("{} · fixed after creation", fw_label(&cfg)));
-        self.ov_machine.set_subtitle(&format!("{} {}", cfg.arch, cfg.machine).trim().to_string());
-        let disks = cfg.disks.iter().filter(|d| d.device == "disk").count();
-        let cds = cfg.disks.len() - disks;
-        self.ov_storage.set_subtitle(&format!(
-            "{disks} disk(s), {cds} CD/DVD, {} NIC(s){}",
-            cfg.nics.len(),
-            if cfg.hostdevs.is_empty() { String::new() } else { format!(", {} passthrough device(s)", cfg.hostdevs.len()) }
-        ));
 
         if let Some(h) = app.host.borrow().as_ref() {
             self.hw_vcpus.adjustment().set_upper(h.cpus.max(cfg.vcpus) as f64);
@@ -509,6 +516,36 @@ impl VmPage {
         if let Some(v) = app.summary(&self.name()) {
             self.update_status(app, &v);
         }
+    }
+
+    /// The Overview's detail sections, rebuilt from the config + live facts.
+    fn fill_overview(&self, app: &Rc<App>, mut live: crate::vminfo::Live, devs: DevNames, local: bool) {
+        let Some(root) = self.xml_root.borrow().clone() else { return };
+        if let Some(v) = app.summary(&self.name()) {
+            live.state = v.state.label().to_lowercase();
+        }
+        let groups = if local { app.sampler.borrow().hist.groups.clone() } else { Vec::new() };
+        let pci = |a: &str| devs.pci.iter().find(|(k, _)| k == a).map(|(_, d)| d.clone());
+        let usb = |v: &str, p: &str| devs.usb.iter().find(|(k, _)| *k == format!("{v}:{p}")).map(|(_, d)| d.clone());
+        let sections = crate::vminfo::report(&root, &live, &crate::vminfo::HostCtx { groups: &groups, pci: &pci, usb: &usb });
+        for g in self.ov_groups.borrow_mut().drain(..) {
+            self.ov_page.remove(&g);
+        }
+        for s in &sections {
+            let g = adw::PreferencesGroup::builder().title(glib::markup_escape_text(&s.title)).build();
+            for r in &s.rows {
+                let mut sub = glib::markup_escape_text(&r.value).to_string();
+                if !r.note.is_empty() {
+                    sub.push_str(&format!("\n<small>{}</small>", glib::markup_escape_text(&r.note)));
+                }
+                let row = adw::ActionRow::builder().title(glib::markup_escape_text(&r.label)).subtitle(sub).subtitle_selectable(true).build();
+                row.add_css_class("property");
+                g.add(&row);
+            }
+            self.ov_page.add(&g);
+            self.ov_groups.borrow_mut().push(g);
+        }
+        *self.ov_text.borrow_mut() = crate::hostinfo::as_text(&sections);
     }
 
     pub fn fill_hardware(&self) {
@@ -847,5 +884,44 @@ fn open_console(app: &Rc<App>) {
     match std::process::Command::new("virt-viewer").args(["--connect", &uri, "--wait", &name]).spawn() {
         Ok(_) => app.toast("Opening console…"),
         Err(_) => app.toast("virt-viewer isn't installed (pala -S virt-viewer)"),
+    }
+}
+
+/// Host-side names of a VM's passed-through devices (read in the worker).
+#[derive(Default)]
+struct DevNames {
+    pci: Vec<(String, crate::vminfo::DevInfo)>,
+    usb: Vec<(String, crate::vminfo::DevInfo)>,
+}
+
+impl DevNames {
+    fn read(xml: &str) -> Self {
+        let mut d = DevNames::default();
+        let Ok(root) = domxml::parse(xml) else { return d };
+        let Some(devices) = root.get_child("devices") else { return d };
+        for h in devices.children.iter().filter_map(|n| n.as_element()).filter(|e| e.name == "hostdev") {
+            let Some(src) = h.get_child("source") else { continue };
+            let a = |e: &Element, k: &str| e.attributes.get(k).cloned().unwrap_or_default();
+            match h.attributes.get("type").map(|s| s.as_str()) {
+                Some("pci") => {
+                    if let Some(ad) = src.get_child("address") {
+                        let n = |k: &str| u32::from_str_radix(a(ad, k).trim_start_matches("0x"), 16).unwrap_or(0);
+                        let addr = format!("{:04x}:{:02x}:{:02x}.{:x}", n("domain"), n("bus"), n("slot"), n("function"));
+                        if let Some(i) = crate::hostdev::pci_info(&addr) {
+                            d.pci.push((addr, i));
+                        }
+                    }
+                }
+                Some("usb") => {
+                    let id = |k: &str| src.get_child(k).map(|e| a(e, "id").trim_start_matches("0x").to_lowercase()).unwrap_or_default();
+                    let (v, p) = (id("vendor"), id("product"));
+                    if let Some(i) = crate::hostdev::usb_info(&v, &p) {
+                        d.usb.push((format!("{v}:{p}"), i));
+                    }
+                }
+                _ => {}
+            }
+        }
+        d
     }
 }
