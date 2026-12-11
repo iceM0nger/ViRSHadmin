@@ -22,6 +22,14 @@ pub struct Config {
     pub opacity: Option<f64>,
     #[serde(default)]
     pub web: WebConfig,
+    /// banner strip at the top of the window
+    #[serde(default = "yes")]
+    pub show_banner: bool,
+    /// build id last started, and how often (for the NEW BUILD marker)
+    #[serde(default)]
+    pub build_seen: String,
+    #[serde(default)]
+    pub build_runs: u32,
     /// closing the window hides it to the tray (when there is a tray)
     #[serde(default = "yes")]
     pub close_to_tray: bool,

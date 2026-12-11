@@ -1,5 +1,6 @@
 //! Main window: connection picker + VM list on the left, VM details on the right.
 
+pub mod banner;
 pub mod dialogs;
 pub mod info;
 pub mod settings;
@@ -84,6 +85,9 @@ pub struct App {
     pub tray: RefCell<Option<tray::Handle>>,
     /// "still running in the tray" note shown once per run
     pub told_tray: Cell<bool>,
+    pub banner: banner::Banner,
+    /// this start was counted for the NEW BUILD marker
+    pub run_counted: Cell<bool>,
 }
 
 impl App {
@@ -154,7 +158,16 @@ impl App {
         }
     }
 
+    /// A start counts once the window is really shown (not a tray-only autostart).
+    pub fn count_run_once(&self) {
+        if !self.run_counted.replace(true) {
+            let show = banner::count_run(&mut self.config.borrow_mut());
+            self.banner.marker.set_visible(show);
+        }
+    }
+
     pub fn show_window(self: &Rc<Self>) {
+        self.count_run_once();
         self.window.set_visible(true);
         self.window.present();
         self.refresh();
@@ -467,7 +480,7 @@ pub fn build(application: &adw::Application) {
     // before any window exists, so every window picks the icon up
     let icon_dir = settings::register_icon();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
+    provider.load_from_string(&format!("{CSS}{}", banner::CSS));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("display"),
         &provider,
@@ -557,7 +570,14 @@ pub fn build(application: &adw::Application) {
 
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&split));
-    window.set_content(Some(&toasts));
+    toasts.set_vexpand(true);
+    let config = Config::load();
+    let banner = banner::new();
+    banner.root.set_visible(config.show_banner);
+    let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    outer.append(&banner.root);
+    outer.append(&toasts);
+    window.set_content(Some(&outer));
 
     let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 720sp").unwrap());
     bp.add_setter(&split, "collapsed", Some(&true.to_value()));
@@ -569,7 +589,7 @@ pub fn build(application: &adw::Application) {
         split,
         backend: RefCell::new(None),
         host: RefCell::new(None),
-        config: RefCell::new(Config::load()),
+        config: RefCell::new(config),
         conn_model,
         conn_drop: conn_drop.clone(),
         list: list.clone(),
@@ -591,6 +611,8 @@ pub fn build(application: &adw::Application) {
         web_error: RefCell::new(None),
         tray: RefCell::new(None),
         told_tray: Cell::new(false),
+        banner,
+        run_counted: Cell::new(false),
     });
     app.vm.wire(&app);
 
@@ -765,6 +787,7 @@ pub fn build(application: &adw::Application) {
     if HIDDEN.with(|h| h.get()) && app.tray.borrow().is_some() {
         app.told_tray.set(true);
     } else {
+        app.count_run_once();
         window.present();
     }
 }

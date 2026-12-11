@@ -126,6 +126,22 @@ pub fn show(app: &Rc<App>) {
     }
     g_look.add(&theme);
 
+    let show_banner = adw::SwitchRow::builder()
+        .title("Show banner")
+        .subtitle("The ViRSHadmin strip at the top of the window, with the NEW BUILD marker")
+        .active(app.config.borrow().show_banner)
+        .build();
+    {
+        let app = app.clone();
+        show_banner.connect_active_notify(move |s| {
+            app.banner.root.set_visible(s.is_active());
+            let mut c = app.config.borrow_mut();
+            c.show_banner = s.is_active();
+            c.save();
+        });
+    }
+    g_look.add(&show_banner);
+
     let opacity = app.config.borrow().opacity.unwrap_or(1.0).clamp(MIN_OPACITY, 1.0);
     let value = gtk::Label::builder().label(format!("{:.0}%", opacity * 100.0)).width_chars(5).xalign(1.0).css_classes(["numeric"]).build();
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, MIN_OPACITY * 100.0, 100.0, 5.0);
