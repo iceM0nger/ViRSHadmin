@@ -67,6 +67,8 @@ pub struct VmPage {
     stat_targets: RefCell<Option<(Vec<String>, Vec<String>)>>,
     /// a sample is in flight since…
     stat_busy: Cell<Option<std::time::Instant>>,
+    /// names of the passed-through devices, from the last load
+    dev_names: RefCell<DevNames>,
     title: adw::WindowTitle,
     pill: gtk::Label,
     start_btn: gtk::Button,
@@ -259,8 +261,8 @@ impl VmPage {
         let g_disks = adw::PreferencesGroup::builder().title("Disks and CD/DVD").build();
         let g_nics = adw::PreferencesGroup::builder().title("Network").build();
         let g_pci = adw::PreferencesGroup::builder()
-            .title("PCI passthrough")
-            .description("Host devices handed to the VM (GPU, NVMe, USB controllers…)")
+            .title("Passthrough")
+            .description("Host devices handed to the VM: PCI (GPU, NVMe, USB controllers…) and single USB devices (headset, DVD drive, gamepad…)")
             .build();
         let dev_page = adw::PreferencesPage::new();
         dev_page.add(&g_disks);
@@ -318,6 +320,7 @@ impl VmPage {
             vmhist: RefCell::default(),
             stat_targets: RefCell::default(),
             stat_busy: Cell::new(None),
+            dev_names: RefCell::default(),
             title,
             pill,
             start_btn,
@@ -551,11 +554,12 @@ impl VmPage {
                 let ips = live.ips.clone();
                 // names of passed-through devices, read on this PC (only meaningful when local)
                 let local = crate::hostinfo::is_local_uri(&b.uri);
-                let devs = if local { DevNames::read(&xml) } else { DevNames::default() };
+                let devs = if local { DevNames::read(&xml) } else { DevNames::remote(b, &xml) };
                 Ok((name, xml, snaps, ips, live, devs, local))
             },
             |app, r| match r {
                 Ok((name, xml, snaps, ips, live, devs, local)) if name == app.vm.name() => {
+                    *app.vm.dev_names.borrow_mut() = devs.clone();
                     app.vm.fill(app, &xml, snaps, ips);
                     app.vm.fill_overview(app, live, devs, local);
                 }
@@ -805,16 +809,32 @@ impl VmPage {
             self.add_dev_row(&self.g_nics, row);
         }
 
-        let add_pci = icon_button("list-add-symbolic", "Pass through a host PCI device");
+        let add_pci = icon_button("list-add-symbolic", "Pass through a host PCI or USB device");
         {
             let app = app.clone();
             add_pci.connect_clicked(move |_| dialogs::add_pci(&app));
         }
         self.g_pci.set_header_suffix(Some(&add_pci));
         for (i, h) in cfg.hostdevs.iter().enumerate() {
+            // name first, then the address it sits at, then what the host says
+            let names = self.dev_names.borrow();
+            let info = names.name_of(&h.kind, &h.address);
+            let name = info.map(|i| i.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| if h.kind == "usb" { "USB device".into() } else { "PCI device".into() });
+            let mut sub = vec![format!("{} {}", h.kind.to_uppercase(), h.address)];
+            if let Some(i) = info {
+                if !i.driver.is_empty() {
+                    sub.push(if i.driver == "vfio-pci" { "on vfio-pci, ready for the VM".into() } else { format!("host driver {}", i.driver) });
+                }
+                if h.kind == "usb" {
+                    sub.push(if i.present { "plugged in".into() } else { "not plugged in".into() });
+                }
+            }
             let row = adw::ActionRow::builder()
-                .title(format!("{} {}", h.kind.to_uppercase(), h.address))
+                .title(glib::markup_escape_text(&name).as_str())
+                .subtitle(glib::markup_escape_text(&sub.join(" · ")).as_str())
+                .subtitle_selectable(true)
                 .build();
+            drop(names);
             row.add_prefix(&if h.kind == "usb" { super::icons::chip("media-removable-symbolic", "orange") } else { super::icons::chip("insert-link-symbolic", "teal") });
             row.add_css_class("has-ico");
             let rm = icon_button("user-trash-symbolic", "Remove");
@@ -967,13 +987,49 @@ fn open_console(app: &Rc<App>) {
 }
 
 /// Host-side names of a VM's passed-through devices (read in the worker).
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct DevNames {
     pci: Vec<(String, crate::vminfo::DevInfo)>,
     usb: Vec<(String, crate::vminfo::DevInfo)>,
 }
 
 impl DevNames {
+    /// Names from the remote host's libvirt (no driver info there).
+    fn remote(b: &crate::backend::Backend, xml: &str) -> Self {
+        let mut d = DevNames::default();
+        let Ok(root) = domxml::parse(xml) else { return d };
+        let cfg = domxml::read(&root);
+        if cfg.hostdevs.is_empty() {
+            return d;
+        }
+        let pci = b.pci_devices().unwrap_or_default();
+        let usb = b.usb_devices().unwrap_or_default();
+        for h in cfg.hostdevs {
+            let info = |name: String| crate::vminfo::DevInfo { name, driver: String::new(), present: true };
+            match h.kind.as_str() {
+                "pci" => {
+                    if let Some(p) = pci.iter().find(|p| p.address.eq_ignore_ascii_case(&h.address)) {
+                        d.pci.push((h.address.clone(), info(p.description.clone())));
+                    }
+                }
+                "usb" => {
+                    let u = usb.iter().find(|u| format!("{}:{}", u.vendor, u.product).eq_ignore_ascii_case(&h.address));
+                    let present = u.is_some();
+                    let mut i = info(u.map(|u| u.name.clone()).unwrap_or_default());
+                    i.present = present;
+                    d.usb.push((h.address.to_lowercase(), i));
+                }
+                _ => {}
+            }
+        }
+        d
+    }
+
+    fn name_of(&self, kind: &str, addr: &str) -> Option<&crate::vminfo::DevInfo> {
+        let list = if kind == "usb" { &self.usb } else { &self.pci };
+        list.iter().find(|(k, _)| k.eq_ignore_ascii_case(addr)).map(|(_, i)| i)
+    }
+
     fn read(xml: &str) -> Self {
         let mut d = DevNames::default();
         let Ok(root) = domxml::parse(xml) else { return d };

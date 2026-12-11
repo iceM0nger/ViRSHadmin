@@ -503,6 +503,21 @@ pub fn add_pci_hostdev(root: &mut Element, addr: &str) -> Result<()> {
     )
 }
 
+/// Pass a host USB device through by vendor:product. `startupPolicy=optional`
+/// lets the VM start when it's unplugged. When two identical devices are
+/// plugged in, `at` (bus, device) picks one (that number changes on replug).
+pub fn add_usb_hostdev(root: &mut Element, vendor: &str, product: &str, at: Option<(u32, u32)>) -> Result<()> {
+    let ok = |s: &str| s.len() == 4 && s.chars().all(|c| c.is_ascii_hexdigit());
+    if !ok(vendor) || !ok(product) {
+        bail!("bad USB id {vendor}:{product}");
+    }
+    let addr = at.map(|(b, d)| format!("<address bus='{b}' device='{d}'/>")).unwrap_or_default();
+    push_device(
+        root,
+        &format!("<hostdev mode='subsystem' type='usb' managed='yes'><source startupPolicy='optional'><vendor id='0x{vendor}'/><product id='0x{product}'/>{addr}</source></hostdev>"),
+    )
+}
+
 pub fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\'', "&apos;").replace('"', "&quot;")
 }
@@ -613,6 +628,20 @@ pub fn new_vm_xml(v: &NewVm) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usb_hostdev_xml() {
+        let mut root = parse("<domain type='kvm'><name>x</name><devices/></domain>").unwrap();
+        add_usb_hostdev(&mut root, "046d", "0ab5", None).unwrap();
+        add_usb_hostdev(&mut root, "054c", "0ce6", Some((8, 6))).unwrap();
+        assert!(add_usb_hostdev(&mut root, "zz", "0ab5", None).is_err());
+        let c = read(&root);
+        assert_eq!(c.hostdevs.len(), 2);
+        assert_eq!((c.hostdevs[0].kind.as_str(), c.hostdevs[0].address.as_str()), ("usb", "046d:0ab5"));
+        let x = to_string(&root);
+        assert!(x.contains("startupPolicy=\"optional\"") || x.contains("startupPolicy='optional'"), "{x}");
+        assert!(x.contains("bus=\"8\"") || x.contains("bus='8'"));
+    }
+
     use super::*;
 
     const XML: &str = r#"<domain type='kvm'>

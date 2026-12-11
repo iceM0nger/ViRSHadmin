@@ -621,36 +621,54 @@ fn add_nic_dialog(app: &Rc<App>, nets: Vec<NetInfo>) {
 }
 
 pub fn add_pci(app: &Rc<App>) {
-    app.run(|b| b.pci_devices(), |app, r| match r {
-        Ok(devs) => add_pci_dialog(app, devs),
-        Err(e) => app.error("Couldn't list host PCI devices", &e),
-    });
+    app.run(
+        |b| {
+            let pci = b.pci_devices()?;
+            let usb = b.usb_devices().unwrap_or_default();
+            Ok((pci, usb))
+        },
+        |app, r| match r {
+            Ok((pci, usb)) => add_passthrough_dialog(app, pci, usb),
+            Err(e) => app.error("Couldn't list host devices", &e),
+        },
+    );
 }
 
-fn add_pci_dialog(app: &Rc<App>, devs: Vec<crate::backend::PciDev>) {
-    let dialog = adw::Dialog::builder().title("Pass through PCI device").content_width(620).content_height(560).build();
-    let search = gtk::SearchEntry::builder().placeholder_text("Filter (e.g. NVIDIA, NVMe, USB)").hexpand(true).build();
-    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+/// One pickable device in the passthrough dialog.
+struct Pick {
+    title: String,
+    subtitle: String,
+    icon: (&'static str, &'static str),
+    /// already in this VM
+    added: bool,
+    add: Rc<dyn Fn()>,
+}
+
+/// Search box + list of devices, each with an Add button.
+fn device_list(picks: Vec<Pick>, placeholder: &str, empty: &str) -> gtk::Box {
+    let search = gtk::SearchEntry::builder().placeholder_text(placeholder).hexpand(true).build();
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).valign(gtk::Align::Start).build();
     let rows: Rc<RefCell<Vec<(adw::ActionRow, String)>>> = Rc::default();
-    for dev in &devs {
+    let n = picks.len();
+    for p in picks {
         let row = adw::ActionRow::builder()
-            .title(glib::markup_escape_text(&dev.description).as_str())
-            .subtitle(format!("{} · IOMMU group {}", dev.address, if dev.iommu_group.is_empty() { "?" } else { &dev.iommu_group }))
-            .activatable(true)
+            .title(glib::markup_escape_text(&p.title).as_str())
+            .subtitle(glib::markup_escape_text(&p.subtitle).as_str())
+            .activatable(!p.added)
             .build();
-        let add = gtk::Button::builder().label("Add").valign(gtk::Align::Center).css_classes(["flat"]).build();
-        row.add_suffix(&add);
-        row.set_activatable_widget(Some(&add));
-        let addr = dev.address.clone();
-        let app2 = app.clone();
-        let d = dialog.clone();
-        add.connect_clicked(move |_| {
-            d.close();
-            let addr = addr.clone();
-            app2.vm.edit(&app2, "Device added — make sure its whole IOMMU group goes with it", move |root| domxml::add_pci_hostdev(root, &addr));
-        });
+        row.add_prefix(&super::icons::chip(p.icon.0, p.icon.1));
+        row.add_css_class("has-ico");
+        if p.added {
+            row.add_suffix(&gtk::Label::builder().label("in this VM").css_classes(["dim-label", "caption"]).valign(gtk::Align::Center).build());
+        } else {
+            let add = gtk::Button::builder().label("Add").valign(gtk::Align::Center).css_classes(["flat"]).build();
+            row.add_suffix(&add);
+            row.set_activatable_widget(Some(&add));
+            let f = p.add.clone();
+            add.connect_clicked(move |_| f());
+        }
         list.append(&row);
-        rows.borrow_mut().push((row, format!("{} {}", dev.description, dev.address).to_lowercase()));
+        rows.borrow_mut().push((row, format!("{} {}", p.title, p.subtitle).to_lowercase()));
     }
     {
         let rows = rows.clone();
@@ -663,17 +681,76 @@ fn add_pci_dialog(app: &Rc<App>, devs: Vec<crate::backend::PciDev>) {
     }
     let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_start(12).margin_end(12).margin_top(6).margin_bottom(12).build();
     content.append(&search);
-    if devs.is_empty() {
-        content.append(&adw::StatusPage::builder().title("No PCI devices found").icon_name("dialog-information-symbolic").build());
+    if n == 0 {
+        content.append(&adw::StatusPage::builder().title(empty).icon_name("dialog-information-symbolic").build());
     }
     content.append(&gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build());
+    content
+}
+
+fn add_passthrough_dialog(app: &Rc<App>, pci: Vec<crate::backend::PciDev>, usb: Vec<crate::backend::UsbDev>) {
+    let dialog = adw::Dialog::builder().title("Pass through a host device").content_width(640).content_height(600).build();
+    let have = app.vm.cfg_snapshot().map(|c| c.hostdevs).unwrap_or_default();
+    let has = |kind: &str, addr: &str| have.iter().any(|h| h.kind == kind && h.address.eq_ignore_ascii_case(addr));
+
+    let pci_picks = pci
+        .iter()
+        .map(|dev| {
+            let addr = dev.address.clone();
+            let (app2, d) = (app.clone(), dialog.clone());
+            Pick {
+                title: dev.description.clone(),
+                subtitle: format!("{} · IOMMU group {}", dev.address, if dev.iommu_group.is_empty() { "?" } else { &dev.iommu_group }),
+                icon: ("insert-link-symbolic", "teal"),
+                added: has("pci", &dev.address),
+                add: Rc::new(move || {
+                    d.close();
+                    let addr = addr.clone();
+                    app2.vm.edit(&app2, "Device added — make sure its whole IOMMU group goes with it", move |root| domxml::add_pci_hostdev(root, &addr));
+                }),
+            }
+        })
+        .collect();
+
+    let usb_picks = usb
+        .iter()
+        .map(|dev| {
+            let id = format!("{}:{}", dev.vendor, dev.product);
+            // two identical devices: pin this one by its bus/device number
+            let twins = usb.iter().filter(|u| u.vendor == dev.vendor && u.product == dev.product).count() > 1;
+            let at = twins.then_some((dev.bus, dev.device));
+            let (v, p) = (dev.vendor.clone(), dev.product.clone());
+            let (app2, d) = (app.clone(), dialog.clone());
+            let mut sub = vec![id.clone(), format!("bus {} device {}", dev.bus, dev.device)];
+            if !dev.speed.is_empty() {
+                sub.push(dev.speed.clone());
+            }
+            if twins {
+                sub.push("two of these are plugged in".into());
+            }
+            Pick {
+                title: if dev.name.is_empty() { "USB device".into() } else { dev.name.clone() },
+                subtitle: sub.join(" · "),
+                icon: ("media-removable-symbolic", "orange"),
+                added: has("usb", &id),
+                add: Rc::new(move || {
+                    d.close();
+                    let (v, p) = (v.clone(), p.clone());
+                    app2.vm.edit(&app2, "USB device added · the VM still starts when it's unplugged", move |root| domxml::add_usb_hostdev(root, &v, &p, at));
+                }),
+            }
+        })
+        .collect();
+
+    let stack = adw::ViewStack::new();
+    stack.add_titled_with_icon(&device_list(pci_picks, "Filter (e.g. NVIDIA, NVMe, USB controller)", "No PCI devices found"), Some("pci"), "PCI", "insert-link-symbolic");
+    stack.add_titled_with_icon(&device_list(usb_picks, "Filter (e.g. Sony, DVD, keyboard)", "No USB devices found"), Some("usb"), "USB", "media-removable-symbolic");
+    let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).build();
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&switcher));
     let tv = adw::ToolbarView::new();
-    tv.add_top_bar(&adw::HeaderBar::new());
-    tv.set_content(Some(&content));
+    tv.add_top_bar(&header);
+    tv.set_content(Some(&stack));
     dialog.set_child(Some(&tv));
     dialog.present(Some(&app.window));
-    {
-        let d = dialog.clone();
-        gtk::glib::idle_add_local_once(move || super::icons::decorate(d.upcast_ref()));
-    }
 }

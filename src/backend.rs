@@ -101,6 +101,59 @@ pub struct PciDev {
     pub iommu_group: String,
 }
 
+/// A USB device plugged into the host (what lsusb lists).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsbDev {
+    /// "054c", "0d5e" (lowercase hex, no 0x)
+    pub vendor: String,
+    pub product: String,
+    pub name: String,
+    pub bus: u32,
+    pub device: u32,
+    /// link speed, e.g. "480 Mb/s" (sysfs only)
+    pub speed: String,
+}
+
+/// One libvirt node device XML (capability usb_device) -> UsbDev. Hubs and
+/// the Linux Foundation root hubs are left out: they can't be passed through.
+pub fn parse_usb_nodedev(xml: &str) -> Option<UsbDev> {
+    let root = domxml::parse(xml).ok()?;
+    let cap = root.get_child("capability")?;
+    if cap.attributes.get("type").map(|s| s.as_str()) != Some("usb_device") {
+        return None;
+    }
+    let num = |k: &str| cap.get_child(k).and_then(|c| c.get_text()).and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0);
+    let id = |k: &str| cap.get_child(k).and_then(|c| c.attributes.get("id")).map(|s| s.trim_start_matches("0x").to_lowercase()).unwrap_or_default();
+    let txt = |k: &str| cap.get_child(k).and_then(|c| c.get_text()).map(|t| t.trim().to_string()).unwrap_or_default();
+    let vendor = id("vendor");
+    if vendor == "1d6b" || vendor.is_empty() {
+        return None;
+    }
+    let (vn, pn) = (txt("vendor"), txt("product"));
+    let name = if pn.to_lowercase().contains(&vn.to_lowercase()) || vn.is_empty() { pn } else { format!("{vn} {pn}") };
+    Some(UsbDev { vendor, product: id("product"), name: name.trim().to_string(), bus: num("bus"), device: num("device"), speed: String::new() })
+}
+
+/// USB devices from this PC's sysfs (when libvirt can't list them).
+pub fn local_usb_devices() -> Vec<UsbDev> {
+    let rd = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).ok().map(|s| s.trim().to_string());
+    let mut out = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/sys/bus/usb/devices") else { return out };
+    for e in dir.flatten() {
+        let d = e.path();
+        let (Some(vendor), Some(product)) = (rd(&d, "idVendor"), rd(&d, "idProduct")) else { continue };
+        // skip hubs (class 09) and root hubs
+        if vendor == "1d6b" || rd(&d, "bDeviceClass").as_deref() == Some("09") {
+            continue;
+        }
+        let name = crate::hostdev::usb_info(&vendor, &product).map(|i| i.name).filter(|n| !n.is_empty()).unwrap_or_else(|| "USB device".into());
+        let speed = rd(&d, "speed").map(|s| format!("{s} Mb/s")).unwrap_or_default();
+        let n = |f: &str| rd(&d, f).and_then(|v| v.parse().ok()).unwrap_or(0);
+        out.push(UsbDev { vendor, product, name, bus: n("busnum"), device: n("devnum"), speed });
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Start,
@@ -604,6 +657,23 @@ impl Backend {
         out.sort_by(|a, b| a.address.cmp(&b.address));
         Ok(out)
     }
+
+    /// USB devices on the host, from libvirt (works for remote hosts too),
+    /// falling back to this PC's sysfs when the connection is local.
+    pub fn usb_devices(&self) -> Result<Vec<UsbDev>> {
+        // the test driver runs in-process on this PC too
+        let here = crate::hostinfo::is_local_uri(&self.uri) || self.uri.starts_with("test:");
+        let mut out: Vec<UsbDev> = match self.conn.list_all_node_devices(sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_USB_DEV) {
+            Ok(devs) => devs.iter().filter_map(|d| d.xml_desc(0).ok()).filter_map(|x| parse_usb_nodedev(&x)).collect(),
+            Err(_) if here => Vec::new(),
+            Err(err) => return Err(e(err)),
+        };
+        if out.is_empty() && here {
+            out = local_usb_devices();
+        }
+        out.sort_by(|a, b| (a.bus, a.device).cmp(&(b.bus, b.device)));
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -611,6 +681,17 @@ mod tests {
     //! Runs against libvirt's built-in test driver (no daemon, no KVM needed).
     use super::*;
     use crate::domxml::{NewVm, Nic, OsKind};
+
+    #[test]
+    fn usb_nodedev_xml() {
+        let x = "<device><name>usb_3_7</name><capability type='usb_device'><bus>3</bus><device>7</device>\
+            <product id='0x0d5e'>Wireless Headset</product><vendor id='0x054c'>Sony Corp.</vendor></capability></device>";
+        let u = parse_usb_nodedev(x).unwrap();
+        assert_eq!((u.vendor.as_str(), u.product.as_str(), u.bus, u.device), ("054c", "0d5e", 3, 7));
+        assert_eq!(u.name, "Sony Corp. Wireless Headset");
+        let hub = "<device><capability type='usb_device'><bus>1</bus><device>1</device><product id='0x0002'>2.0 root hub</product><vendor id='0x1d6b'>Linux Foundation</vendor></capability></device>";
+        assert!(parse_usb_nodedev(hub).is_none());
+    }
 
     #[test]
     fn full_flow_on_test_driver() {

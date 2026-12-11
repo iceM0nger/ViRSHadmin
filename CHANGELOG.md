@@ -4,6 +4,17 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **USB passthrough picker:** the Devices tab's + now opens "Pass through a host device" with **PCI** and **USB** tabs. USB lists what `lsusb` shows (hubs left out), each with its name, ID, bus/device and speed, filterable. Devices already in the VM are marked "in this VM"
+  - added with `startupPolicy='optional'`, so the VM still starts when the device is unplugged
+  - when two identical devices are plugged in, the one you picked is pinned by bus/device number
+  - listed through libvirt (remote hosts too), or from this PC's `/sys` when libvirt can't
+
+### Changed
+- The Passthrough list on the Devices tab shows each device's **name** first, with its address next to it, plus the host driver (PCI) or whether it's plugged in (USB). Names come from this PC, or from the remote host's libvirt
+
 ## [0.1.21] - 2026-12-11
 
 ### Added
