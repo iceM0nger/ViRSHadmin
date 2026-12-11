@@ -10,6 +10,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 - **Disks: who's using each disk right now.** The read / write card of every disk lists the programs moving data on it (name, PID, read and write speed) and the files they're reading or writing, with each file's speed, how far a read has got (43% of 600 MiB) and how much a write has written so far. It only scans while the Disks view is open. Programs run by root (a package update, a root backup) aren't visible without root, so they don't show
 - **Disks → Show all programs:** asks for your password (pkexec) to start a small read-only helper, so programs run by root (system updates, backups, services) show too. It only reads /proc, can't change anything, and stops when you close the Disks view or the app. The line under the Disks header says what the password is for before you're asked
+- **`setup.sh`: compile and install in one go.** It checks for what's needed and offers to install anything missing with pala, then compiles, installs to `~/.local` (or `/usr/local` with `--system`), and offers the password-window text. `--run` starts the app when done
 - **The password window says why it asks:** a polkit policy (`io.github.icem0nger.ViRSHadmin.policy`) gives the dialog a clear message. `sudo ./install.sh --system` installs it; for the `~/.local` install, run `sudo ./install.sh --policy` once
 
 ## [0.1.25] - 2026-12-11

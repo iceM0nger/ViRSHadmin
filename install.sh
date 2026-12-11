@@ -115,7 +115,7 @@ else
     remove_old_user_unit
     echo "Installed ViRSHadmin to $prefix"
     echo "Keep the web UI up after login: Settings → Running in the background → Start with the desktop"
-    [ -f "$policy" ] || echo "Optional: sudo ./install.sh --policy   # the password window then says why ViRSHadmin asks (Disks → Show all programs)"
+    [ -f "$policy" ] || [ -n "${VIRSHADMIN_SETUP:-}" ] || echo "Optional: sudo ./install.sh --policy   # the password window then says why ViRSHadmin asks (Disks → Show all programs)"
     case ":$PATH:" in
         *":$prefix/bin:"*) ;;
         *) echo "Note: $prefix/bin is not on your PATH, so the launcher may not find virshadmin." ;;

@@ -123,8 +123,25 @@ Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…6` t
 
 ## Build (Arch)
 ```bash
-pala -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer
-./install.sh            # builds, then installs to ~/.local (binary, launcher entry, icon)
+./setup.sh              # checks what's needed, compiles, installs to ~/.local
+```
+
+`setup.sh` does it all in one go:
+
+- checks for what it needs and offers to install anything missing with
+  `pala -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer polkit`
+- compiles a release build
+- installs to `~/.local`: the binary, the launcher entry and the icon
+- offers to install the password-window text (one polkit file, needs sudo)
+
+Run it as yourself, not with sudo; it asks for sudo only for the steps that need it.
+Options: `--system` installs to `/usr/local`, `--run` starts the app when done, `--yes` answers yes to everything.
+Run it again after `git pull` to update.
+
+Only the install step, from a build you already have:
+
+```sh
+./install.sh            # builds if needed, then installs to ~/.local (binary, launcher entry, icon)
 ```
 System-wide instead: `sudo ./install.sh --system` (to `/usr/local`, plus the web UI server service).
 Remove with `./install.sh --uninstall` (add `--system` for the system-wide copy).
