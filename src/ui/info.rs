@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use super::graph::{self, CoreGrid, Graph, IfaceList, Scale};
+use super::graph::{self, CoreGrid, Graph, IfaceList, MonitorList, Scale};
 use crate::hostinfo::{self, Section};
 use crate::hoststats::History;
 
@@ -29,9 +29,12 @@ struct Live {
     net: Graph,
     disk: Graph,
     temp: Graph,
-    gpu: Graph,
+    /// one card per GPU, made as GPUs show up
+    gpus: RefCell<Vec<Graph>>,
+    flow: gtk::FlowBox,
     power: Graph,
     ifaces: IfaceList,
+    monitors: MonitorList,
 }
 
 impl Live {
@@ -48,21 +51,23 @@ impl Live {
             net: Graph::new("Network", "network-transmit-receive-symbolic", Scale::Auto { min: 64.0 * 1024.0 }),
             disk: Graph::new("Disks", "drive-harddisk-symbolic", Scale::Auto { min: 1024.0 * 1024.0 }),
             temp: Graph::new("Temperatures", "weather-clear-symbolic", Scale::Range { span: 20.0 }),
-            gpu: Graph::new("Graphics", "video-display-symbolic", Scale::Fixed(100.0)),
             power: Graph::new("Power", "battery-full-charged-symbolic", Scale::Auto { min: 50.0 }),
             ifaces: IfaceList::new(),
+            monitors: MonitorList::new(),
+            gpus: RefCell::default(),
+            flow: gtk::FlowBox::builder()
+                .selection_mode(gtk::SelectionMode::None)
+                .homogeneous(true)
+                .min_children_per_line(1)
+                .max_children_per_line(2)
+                .column_spacing(12)
+                .row_spacing(12)
+                .build(),
             group,
         };
         // two cards per row when there's room, one when narrow
-        let flow = gtk::FlowBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .homogeneous(true)
-            .min_children_per_line(1)
-            .max_children_per_line(2)
-            .column_spacing(12)
-            .row_spacing(12)
-            .build();
-        for w in [&l.cpu.root, &l.power.root, &l.mem.root, &l.temp.root, &l.net.root, &l.disk.root, &l.gpu.root] {
+        let flow = &l.flow;
+        for w in [&l.cpu.root, &l.power.root, &l.mem.root, &l.temp.root, &l.net.root, &l.disk.root] {
             w.set_width_request(280);
             flow.insert(w, -1);
         }
@@ -74,7 +79,8 @@ impl Live {
         }
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
         col.append(&l.cores.root);
-        col.append(&flow);
+        col.append(flow);
+        col.append(&l.monitors.root);
         col.append(&l.ifaces.root);
         l.group.add(&col);
         l
@@ -159,14 +165,90 @@ impl Live {
 
         self.ifaces.set(&h.ifaces, h.public_ip.as_deref(), rate);
 
-        // GPUs the host can see (a passed-through card belongs to its VM)
-        self.gpu.root.set_visible(!h.gpus.is_empty());
-        if let Some(g) = h.gpus.first() {
-            let vram = if g.vram_total > 0 { format!(" · VRAM {} of {}", hostinfo::bytes(g.vram_used), hostinfo::bytes(g.vram_total)) } else { String::new() };
-            let more = if h.gpus.len() > 1 { format!(" · +{} more", h.gpus.len() - 1) } else { String::new() };
-            self.gpu.set_value(&format!("{:.0}%", g.busy.last()), &format!("{}{vram}{more}", g.name));
+        // one card per GPU, including ones passed through to a VM
+        {
+            let mut cards = self.gpus.borrow_mut();
+            while cards.len() < h.gpus.len() {
+                let g = Graph::new("Graphics", "video-display-symbolic", Scale::Fixed(100.0));
+                g.root.set_width_request(280);
+                self.flow.insert(&g.root, -1);
+                if let Some(c) = g.root.parent() {
+                    c.set_focusable(false);
+                }
+                cards.push(g);
+            }
+            while cards.len() > h.gpus.len() {
+                let g = cards.pop().unwrap();
+                if let Some(c) = g.root.parent() {
+                    self.flow.remove(&c);
+                }
+            }
+            for (card, g) in cards.iter().zip(&h.gpus) {
+                card.set_title(&if g.name.starts_with(g.vendor) { g.name.clone() } else { format!("{} {}", g.vendor, g.name) });
+                let watts = g.power.0.back().map(|w| format!(" · {w:.0} W")).unwrap_or_default();
+                if g.live {
+                    card.set_value(&format!("{:.0}%", g.busy.last()), &format!("load{watts}"));
+                } else {
+                    card.set_value("—", "");
+                }
+                let mut st: Vec<String> = Vec::new();
+                if g.vram_total > 0 {
+                    st.push(format!("VRAM <b>{}</b> of {}", hostinfo::bytes(g.vram_used), hostinfo::bytes(g.vram_total)));
+                }
+                if g.gtt_total > 0 && g.vram_total < (1 << 30) {
+                    st.push(format!("shared RAM <b>{}</b> of {}", hostinfo::bytes(g.gtt_used), hostinfo::bytes(g.gtt_total)));
+                }
+                if let Some(w) = g.power.0.back() {
+                    st.push(match g.power_limit {
+                        Some(l) => format!("power <b>{w:.0} W</b> of {l:.0} W"),
+                        None => format!("power <b>{w:.0} W</b>"),
+                    });
+                }
+                if let Some(t) = g.temp {
+                    st.push(format!("<b>{t:.0} °C</b>"));
+                }
+                if let Some(c) = g.core_mhz {
+                    st.push(format!("core {c:.0} MHz"));
+                }
+                if let Some(m) = g.mem_mhz {
+                    st.push(format!("memory {m:.0} MHz"));
+                }
+                if let Some(f) = g.fan_pct {
+                    st.push(format!("fan {f:.0}%"));
+                }
+                if let Some(v) = g.volts {
+                    st.push(format!("{v:.2} V"));
+                }
+                if !g.pstate.is_empty() {
+                    st.push(g.pstate.clone());
+                }
+                if !g.link.is_empty() {
+                    st.push(g.link.clone());
+                }
+                let screens: Vec<&str> = h.monitors.iter().filter(|m| m.card.is_some() && m.card == g.card).map(|m| m.connector.as_str()).collect();
+                if !screens.is_empty() {
+                    st.push(format!("drives {}", screens.join(", ")));
+                }
+                st.push(format!("{} · {}", glib::markup_escape_text(&g.driver), g.pci));
+                if !g.note.is_empty() {
+                    st.push(format!("<span foreground='#f59e0b'>{}</span>", glib::markup_escape_text(&g.note)));
+                }
+                card.set_stats(&st.join(" · "));
+                let mut series = vec![("Load", &g.busy, graph::TEAL, true)];
+                if !g.mem_pct.0.is_empty() {
+                    series.push(("Memory", &g.mem_pct, graph::VIOLET, false));
+                }
+                if !g.live {
+                    series.clear();
+                }
+                card.set(series);
+            }
         }
-        self.gpu.set(h.gpus.iter().enumerate().map(|(i, g)| (g.name.as_str(), &g.busy, if i == 0 { graph::TEAL } else { graph::PINK }, i == 0)).collect());
+
+        let gpu_name = |card: Option<u32>| {
+            h.gpus.iter().find(|g| g.card.is_some() && g.card == card).map(|g| g.name.clone()).unwrap_or_else(|| "GPU".into())
+        };
+        self.monitors.set(&h.monitors, gpu_name);
     }
 }
 

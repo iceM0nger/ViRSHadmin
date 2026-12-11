@@ -74,14 +74,6 @@ pub struct Iface {
     pub tx_total: u64,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Gpu {
-    pub name: String,
-    pub busy: Ring,
-    pub vram_used: u64,
-    pub vram_total: u64,
-}
-
 /// Everything the graphs draw.
 #[derive(Clone, Debug, Default)]
 pub struct History {
@@ -104,7 +96,9 @@ pub struct History {
     pub disk_r: Ring,
     pub disk_w: Ring,
     pub temps: Vec<Temp>,
-    pub gpus: Vec<Gpu>,
+    pub gpus: Vec<crate::hostdev::Gpu>,
+    /// connected monitors (refreshed every 5 s)
+    pub monitors: Vec<crate::hostdev::Monitor>,
     /// CPU package and core power in watts (RAPL), and energy used since start in Wh
     pub power_pkg: Ring,
     pub power_core: Ring,
@@ -256,14 +250,30 @@ impl Sampler {
             }
         }
 
-        for (i, (name, busy, used, total)) in read_gpus(Path::new("/sys/class/drm")).into_iter().enumerate() {
-            if h.gpus.len() <= i {
-                h.gpus.push(Gpu { name, ..Default::default() });
+        // GPUs every second (keeping each one's history), monitors every 5 s
+        for (fresh, busy, memp, watts) in crate::hostdev::read_gpus() {
+            let mut g = match h.gpus.iter().position(|o| o.pci == fresh.pci) {
+                Some(k) => {
+                    let old = h.gpus.remove(k);
+                    crate::hostdev::Gpu { busy: old.busy, mem_pct: old.mem_pct, power: old.power, ..fresh }
+                }
+                None => fresh,
+            };
+            if g.live {
+                g.busy.push(busy.unwrap_or(0.0));
+                if let Some(m) = memp {
+                    g.mem_pct.push(m);
+                }
+                if let Some(w) = watts {
+                    g.power.push(w);
+                }
             }
-            let g = &mut h.gpus[i];
-            g.busy.push(busy);
-            g.vram_used = used;
-            g.vram_total = total;
+            h.gpus.push(g);
+        }
+        // live cards first, the busiest-looking (most memory) first
+        h.gpus.sort_by(|a, b| b.live.cmp(&a.live).then(b.vram_total.cmp(&a.vram_total)));
+        if self.ticks % 5 == 1 || h.monitors.is_empty() && self.ticks < 3 {
+            h.monitors = crate::hostdev::read_monitors();
         }
         h.ready = !h.cpu.0.is_empty();
     }
@@ -615,30 +625,6 @@ fn read_temps(hwmon: &Path) -> (Vec<(String, f64)>, Vec<f64>) {
     }
     ccd.sort_by_key(|c| c.0);
     (out, ccd.into_iter().map(|c| c.1).collect())
-}
-
-/// (name, busy %, VRAM used, VRAM total) for GPUs that report how busy they are.
-fn read_gpus(drm: &Path) -> Vec<(String, f64, u64, u64)> {
-    let Ok(rd) = fs::read_dir(drm) else { return Vec::new() };
-    let mut cards: Vec<_> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("card") && !n.contains('-')))
-        .collect();
-    cards.sort();
-    cards
-        .into_iter()
-        .filter_map(|c| {
-            let dev = c.join("device");
-            let busy: f64 = read(dev.join("gpu_busy_percent"))?.parse().ok()?;
-            let num = |f: &str| read(dev.join(f)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let total = num("mem_info_vram_total");
-            let name = read(dev.join("product_name"))
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| if total > 4 << 30 { "GPU".into() } else { "Integrated GPU".into() });
-            Some((name, busy, num("mem_info_vram_used"), total))
-        })
-        .collect()
 }
 
 #[cfg(test)]

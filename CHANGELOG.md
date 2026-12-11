@@ -14,7 +14,18 @@ All notable changes to ViRSHadmin are listed here. The format follows
   - **Network:** down/up on physical interfaces
   - **Disks:** read/write on whole disks
   - **Temperatures:** CPU, GPU, RAM, NVMe
-  - **Graphics:** load and VRAM of the GPUs the host can see (a passed-through GPU belongs to its VM)
+  - **Graphics:** a card for **every** GPU, NVIDIA included:
+    - load and memory charts
+    - VRAM (and on an iGPU the shared RAM it uses)
+    - watts against the power limit, temperature, core and memory clocks, fan, voltage, power state
+    - PCIe link and which screens it drives
+
+    NVIDIA numbers come from `nvidia-smi` (in `nvidia-utils`), read once a second by one long-running helper. A GPU passed through to a VM is listed as such
+  - **Monitors:** every connected screen, from its EDID:
+    - maker and model, native mode, refresh range, size in inches and cm, colour depth, input, year, serial
+    - which GPU and port it's on, and when one screen is on two inputs
+
+    On KDE, `kscreen-doctor` adds the current mode, scale, position, adaptive sync and HDR
 
   - **Power:** CPU package and core watts from the processor's own meter (RAPL), plus energy used since start. The rest of the PC has no meter, so wall power needs a plug-in one
   - **Network interfaces:** every interface (Ethernet, Wi-Fi, VPN, bridges, VM taps), each with:

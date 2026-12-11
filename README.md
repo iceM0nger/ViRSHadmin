@@ -17,7 +17,7 @@ manage your VMs from a phone or another PC.
 
 ## Features
 - Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI
-- **Live graphs** of this PC on the Info tab: per-core load grouped by CCD (3D V-Cache marked) with temperatures and clocks, CPU, power (watts), memory, network, disks, temperatures, GPU, and every network interface with its addresses, the internet-facing one and your public IP marked
+- **Live graphs** of this PC on the Info tab: per-core load grouped by CCD (3D V-Cache marked) with temperatures and clocks, CPU, power (watts), memory, network, disks, temperatures, every GPU (NVIDIA via nvidia-smi: load, VRAM, watts, clocks, fan), every monitor (model, modes, refresh range, size), and every network interface with its addresses, the internet-facing one and your public IP marked
 - **Info** tab with everything about the host: board, CPU and its core groups (3D V-Cache CCD on X3D), RAM modules, huge pages, IOMMU/vfio, UEFI/Secure Boot/TPM support, pools and networks, with Copy as text
 - VM list with live state, CPU % and memory, refreshed every 2 s
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`

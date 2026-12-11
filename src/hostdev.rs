@@ -1,0 +1,557 @@
+//! Graphics cards and monitors of the PC this runs on.
+//!
+//! GPUs are found as PCI display devices, so every card is listed, also one
+//! bound to vfio-pci for a VM. Live numbers come from sysfs for AMD/Intel and
+//! from `nvidia-smi` (streamed once a second by a helper thread) for NVIDIA.
+//! Monitors come from the DRM connectors and their EDID, plus `kscreen-doctor`
+//! on KDE for the current mode, scale and position.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::hoststats::Ring;
+
+#[derive(Clone, Debug, Default)]
+pub struct Gpu {
+    /// PCI address, e.g. 0000:01:00.0
+    pub pci: String,
+    pub name: String,
+    pub vendor: &'static str,
+    pub driver: String,
+    /// card number in /sys/class/drm, to match monitors to their GPU
+    pub card: Option<u32>,
+    /// live numbers are available
+    pub live: bool,
+    /// why there are no live numbers, or other notes
+    pub note: String,
+    pub busy: Ring,
+    pub mem_pct: Ring,
+    pub power: Ring,
+    pub power_limit: Option<f64>,
+    pub vram_used: u64,
+    pub vram_total: u64,
+    /// system RAM the GPU uses (AMD GTT; what an iGPU mostly runs on)
+    pub gtt_used: u64,
+    pub gtt_total: u64,
+    pub temp: Option<f64>,
+    pub core_mhz: Option<f64>,
+    pub mem_mhz: Option<f64>,
+    pub fan_pct: Option<f64>,
+    pub volts: Option<f64>,
+    pub link: String,
+    pub pstate: String,
+}
+
+/// One line of `nvidia-smi --query-gpu` (see NV_FIELDS).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NvSample {
+    pub pci: String,
+    pub name: String,
+    pub busy: Option<f64>,
+    pub mem_busy: Option<f64>,
+    pub mem_used_mib: Option<f64>,
+    pub mem_total_mib: Option<f64>,
+    pub power: Option<f64>,
+    pub power_limit: Option<f64>,
+    pub temp: Option<f64>,
+    pub core_mhz: Option<f64>,
+    pub mem_mhz: Option<f64>,
+    pub fan: Option<f64>,
+    pub pstate: String,
+}
+
+const NV_FIELDS: &str = "pci.bus_id,name,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,power.limit,temperature.gpu,clocks.gr,clocks.mem,fan.speed,pstate";
+
+pub fn parse_nv_line(l: &str) -> Option<NvSample> {
+    let f: Vec<&str> = l.split(',').map(str::trim).collect();
+    if f.len() < 13 {
+        return None;
+    }
+    let n = |i: usize| f[i].parse::<f64>().ok();
+    // nvidia-smi gives 00000000:01:00.0; sysfs uses 0000:01:00.0
+    let pci = f[0].to_lowercase();
+    let pci = if pci.len() > 12 { pci[pci.len() - 12..].to_string() } else { pci };
+    Some(NvSample {
+        pci,
+        name: f[1].to_string(),
+        busy: n(2),
+        mem_busy: n(3),
+        mem_used_mib: n(4),
+        mem_total_mib: n(5),
+        power: n(6),
+        power_limit: n(7),
+        temp: n(8),
+        core_mhz: n(9),
+        mem_mhz: n(10),
+        fan: n(11),
+        pstate: f[12].to_string(),
+    })
+}
+
+/// Latest nvidia-smi numbers by PCI address; the helper starts on first use.
+/// None when nvidia-smi isn't installed.
+fn nvidia() -> Option<HashMap<String, NvSample>> {
+    static NV: OnceLock<Option<Arc<Mutex<HashMap<String, NvSample>>>>> = OnceLock::new();
+    let shared = NV.get_or_init(|| {
+        let mut child = Command::new("nvidia-smi")
+            .args([&format!("--query-gpu={NV_FIELDS}"), "--format=csv,noheader,nounits", "-lms", "1000"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let out = child.stdout.take()?;
+        let map: Arc<Mutex<HashMap<String, NvSample>>> = Arc::default();
+        let m = map.clone();
+        std::thread::Builder::new()
+            .name("nvidia-smi".into())
+            .spawn(move || {
+                for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    if let Some(s) = parse_nv_line(&line) {
+                        m.lock().unwrap().insert(s.pci.clone(), s);
+                    }
+                }
+                let _ = child.wait();
+            })
+            .ok()?;
+        Some(map)
+    });
+    shared.as_ref().map(|m| m.lock().unwrap().clone())
+}
+
+fn read(p: impl AsRef<Path>) -> Option<String> {
+    fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+
+fn num(p: impl AsRef<Path>) -> Option<f64> {
+    read(p).and_then(|v| v.parse::<f64>().ok())
+}
+
+/// Vendor and device names from the PCI ID database (hwdata), cached.
+pub fn pci_name(vendor: &str, device: &str) -> Option<(String, String)> {
+    static DB: OnceLock<String> = OnceLock::new();
+    let db = DB.get_or_init(|| {
+        ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"]
+            .iter()
+            .find_map(|p| fs::read_to_string(p).ok())
+            .unwrap_or_default()
+    });
+    lookup_pci(db, vendor, device)
+}
+
+pub fn lookup_pci(db: &str, vendor: &str, device: &str) -> Option<(String, String)> {
+    let (v, d) = (vendor.trim_start_matches("0x").to_lowercase(), device.trim_start_matches("0x").to_lowercase());
+    let mut vname = None;
+    for l in db.lines() {
+        if vname.is_none() {
+            if l.len() > 6 && !l.starts_with('\t') && l.starts_with(&v) && l.as_bytes()[4] == b' ' {
+                vname = Some(l[4..].trim().to_string());
+            }
+        } else if let Some(rest) = l.strip_prefix('\t') {
+            if !rest.starts_with('\t') && rest.starts_with(&d) && rest.as_bytes().get(4) == Some(&b' ') {
+                return Some((vname.unwrap(), rest[4..].trim().to_string()));
+            }
+        } else if !l.starts_with('#') && !l.is_empty() {
+            break; // next vendor
+        }
+    }
+    None
+}
+
+/// "GB203 [GeForce RTX 5080]" -> "GeForce RTX 5080"
+fn marketing(name: &str) -> String {
+    match (name.find('['), name.rfind(']')) {
+        (Some(a), Some(b)) if b > a => name[a + 1..b].to_string(),
+        _ => name.to_string(),
+    }
+}
+
+/// Every PCI display device, with what can be read about it right now.
+pub fn read_gpus() -> Vec<(Gpu, Option<f64>, Option<f64>, Option<f64>)> {
+    // (gpu with this moment's static/current values, busy %, memory %, watts)
+    let Ok(rd) = fs::read_dir("/sys/bus/pci/devices") else { return Vec::new() };
+    let mut devs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|d| read(d.join("class")).is_some_and(|c| c.starts_with("0x03"))).collect();
+    devs.sort();
+    let nv = if devs.iter().any(|d| read(d.join("vendor")).as_deref() == Some("0x10de")) { nvidia() } else { None };
+    devs.into_iter()
+        .map(|d| {
+            let pci = d.file_name().unwrap().to_string_lossy().into_owned();
+            let vid = read(d.join("vendor")).unwrap_or_default();
+            let did = read(d.join("device")).unwrap_or_default();
+            let driver = fs::read_link(d.join("driver")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+            let vendor = match vid.as_str() {
+                "0x10de" => "NVIDIA",
+                "0x1002" => "AMD",
+                "0x8086" => "Intel",
+                _ => "GPU",
+            };
+            let card = fs::read_dir(d.join("drm")).ok().and_then(|r| {
+                r.flatten().find_map(|e| e.file_name().to_str().and_then(|n| n.strip_prefix("card")).and_then(|n| n.parse::<u32>().ok()))
+            });
+            let name = read(d.join("product_name"))
+                .filter(|s| !s.is_empty())
+                .or_else(|| pci_name(&vid, &did).map(|(_, dev)| marketing(&dev)))
+                .unwrap_or_else(|| {
+                    // no name database: say what kind it is
+                    let small_vram = read(d.join("mem_info_vram_total")).and_then(|v| v.parse::<u64>().ok()).is_some_and(|v| v < 1 << 30);
+                    let kind = if small_vram || d.join("boot_vga").exists() && vendor == "AMD" && small_vram { "integrated graphics" } else { "graphics" };
+                    format!("{kind} ({})", did.trim_start_matches("0x"))
+                });
+            let link = match (read(d.join("current_link_speed")), read(d.join("current_link_width"))) {
+                (Some(s), Some(w)) if !s.starts_with("Unknown") && w != "0" => {
+                    let pcie = match s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
+                        Some(v) if v >= 64.0 => "PCIe 6.0",
+                        Some(v) if v >= 32.0 => "PCIe 5.0",
+                        Some(v) if v >= 16.0 => "PCIe 4.0",
+                        Some(v) if v >= 8.0 => "PCIe 3.0",
+                        Some(_) => "PCIe",
+                        None => "PCIe",
+                    };
+                    format!("{pcie} x{w}")
+                }
+                _ => String::new(),
+            };
+            let mut g = Gpu { pci: pci.clone(), name, vendor, driver: driver.clone(), card, link, ..Default::default() };
+            let (mut busy, mut memp, mut watts) = (None, None, None);
+            if driver == "vfio-pci" {
+                g.note = "passed through to a VM (vfio-pci): the VM owns it, so the host can't read it".into();
+            } else if driver.is_empty() {
+                g.note = "no driver loaded".into();
+            } else if vid == "0x10de" && driver.starts_with("nvidia") {
+                match nv.as_ref().and_then(|m| m.get(&pci)) {
+                    Some(s) => {
+                        g.live = true;
+                        g.name = s.name.trim_start_matches("NVIDIA ").to_string();
+                        busy = s.busy;
+                        memp = s.mem_used_mib.zip(s.mem_total_mib).map(|(u, t)| if t > 0.0 { u * 100.0 / t } else { 0.0 });
+                        watts = s.power;
+                        g.power_limit = s.power_limit;
+                        g.vram_used = s.mem_used_mib.map(|m| (m * 1048576.0) as u64).unwrap_or(0);
+                        g.vram_total = s.mem_total_mib.map(|m| (m * 1048576.0) as u64).unwrap_or(0);
+                        g.temp = s.temp;
+                        g.core_mhz = s.core_mhz;
+                        g.mem_mhz = s.mem_mhz;
+                        g.fan_pct = s.fan;
+                        g.pstate = s.pstate.clone();
+                    }
+                    None if nv.is_none() => g.note = "install nvidia-utils for live numbers: pala -S nvidia-utils".into(),
+                    None => g.note = "waiting for nvidia-smi…".into(),
+                }
+            } else {
+                // amdgpu / i915 / xe sysfs
+                busy = num(d.join("gpu_busy_percent"));
+                let u = |f: &str| read(d.join(f)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                g.vram_used = u("mem_info_vram_used");
+                g.vram_total = u("mem_info_vram_total");
+                g.gtt_used = u("mem_info_gtt_used");
+                g.gtt_total = u("mem_info_gtt_total");
+                if g.vram_total > 0 {
+                    // an iGPU has a tiny VRAM carve-out and lives in GTT; count both
+                    let (used, total) = if g.vram_total < (1 << 30) { (g.vram_used + g.gtt_used, g.vram_total + g.gtt_total) } else { (g.vram_used, g.vram_total) };
+                    memp = Some(used as f64 * 100.0 / total.max(1) as f64);
+                }
+                if let Some(h) = fs::read_dir(d.join("hwmon")).ok().and_then(|mut r| r.next()).and_then(|e| e.ok()).map(|e| e.path()) {
+                    watts = num(h.join("power1_average")).or_else(|| num(h.join("power1_input"))).map(|uw| uw / 1e6);
+                    g.power_limit = num(h.join("power1_cap")).map(|uw| uw / 1e6).filter(|w| *w > 0.0);
+                    g.temp = num(h.join("temp1_input")).map(|m| m / 1000.0);
+                    g.core_mhz = num(h.join("freq1_input")).map(|hz| hz / 1e6);
+                    g.mem_mhz = num(h.join("freq2_input")).map(|hz| hz / 1e6);
+                    g.volts = num(h.join("in0_input")).map(|mv| mv / 1000.0);
+                    if let (Some(p), Some(m)) = (num(h.join("pwm1")), num(h.join("fan1_input"))) {
+                        if m > 0.0 {
+                            g.fan_pct = Some(p * 100.0 / 255.0);
+                        }
+                    }
+                }
+                g.live = busy.is_some() || watts.is_some();
+                if !g.live {
+                    g.note = format!("{driver} doesn't report load");
+                }
+            }
+            (g, busy, memp, watts)
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- monitors
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edid {
+    /// three-letter maker code, e.g. LEN
+    pub maker: String,
+    pub product: u16,
+    pub name: String,
+    pub serial: String,
+    pub year: u16,
+    pub width_cm: u8,
+    pub height_cm: u8,
+    /// native mode from the first detailed timing
+    pub native: Option<(u32, u32, f64)>,
+    /// vertical refresh range the monitor accepts
+    pub refresh: Option<(u32, u32)>,
+    pub bits: Option<u8>,
+    pub input: &'static str,
+    pub version: String,
+}
+
+pub fn parse_edid(e: &[u8]) -> Option<Edid> {
+    if e.len() < 128 || e[0..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] {
+        return None;
+    }
+    let m = u16::from_be_bytes([e[8], e[9]]);
+    let letter = |s: u16| (b'A' - 1 + (s & 0x1f) as u8) as char;
+    let maker: String = [letter(m >> 10), letter(m >> 5), letter(m)].iter().collect();
+    let mut x = Edid {
+        maker,
+        product: u16::from_le_bytes([e[10], e[11]]),
+        year: if e[17] > 0 { 1990 + e[17] as u16 } else { 0 },
+        width_cm: e[21],
+        height_cm: e[22],
+        version: format!("{}.{}", e[18], e[19]),
+        ..Default::default()
+    };
+    if e[20] & 0x80 != 0 && e[19] >= 4 {
+        x.bits = match (e[20] >> 4) & 7 {
+            1 => Some(6),
+            2 => Some(8),
+            3 => Some(10),
+            4 => Some(12),
+            5 => Some(14),
+            6 => Some(16),
+            _ => None,
+        };
+        x.input = match e[20] & 0x0f {
+            1 => "DVI",
+            2 | 3 => "HDMI",
+            4 => "MDDI",
+            5 => "DisplayPort",
+            _ => "",
+        };
+    }
+    for i in 0..4 {
+        let d = &e[54 + i * 18..72 + i * 18];
+        let clock = u16::from_le_bytes([d[0], d[1]]) as f64 * 10_000.0;
+        if clock > 0.0 {
+            if x.native.is_none() {
+                let ha = d[2] as u32 | ((d[4] as u32 >> 4) << 8);
+                let hb = d[3] as u32 | ((d[4] as u32 & 0xf) << 8);
+                let va = d[5] as u32 | ((d[7] as u32 >> 4) << 8);
+                let vb = d[6] as u32 | ((d[7] as u32 & 0xf) << 8);
+                let hz = clock / ((ha + hb) as f64 * (va + vb) as f64).max(1.0);
+                x.native = Some((ha, va, (hz * 100.0).round() / 100.0));
+            }
+            continue;
+        }
+        let text = || String::from_utf8_lossy(&d[5..18]).split('\n').next().unwrap_or("").trim().to_string();
+        match d[3] {
+            0xfc => x.name = text(),
+            0xff => x.serial = text(),
+            0xfd => {
+                let off = d[4];
+                let min = d[5] as u32 + if off & 1 != 0 { 255 } else { 0 };
+                let max = d[6] as u32 + if off & 2 != 0 { 255 } else { 0 };
+                x.refresh = Some((min, max));
+            }
+            _ => {}
+        }
+    }
+    Some(x)
+}
+
+/// What KDE says about an output right now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Current {
+    pub mode: Option<(u32, u32, f64)>,
+    pub scale: Option<f64>,
+    pub pos: Option<(i32, i32)>,
+    pub primary: bool,
+    pub hdr: Option<bool>,
+    pub vrr: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Monitor {
+    /// connector, e.g. DP-3
+    pub connector: String,
+    pub card: Option<u32>,
+    pub enabled: bool,
+    pub edid: Option<Edid>,
+    /// sizes the connector offers (first is the preferred one)
+    pub modes: Vec<String>,
+    pub current: Option<Current>,
+    /// another connector shows the same monitor (same serial): a second input
+    pub same_as: Option<String>,
+}
+
+pub fn parse_kscreen(json: &str) -> HashMap<String, Current> {
+    let mut out = HashMap::new();
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return out };
+    for o in v["outputs"].as_array().into_iter().flatten() {
+        let Some(name) = o["name"].as_str() else { continue };
+        if o["enabled"].as_bool() == Some(false) {
+            continue;
+        }
+        let cur_id = o["currentModeId"].as_str().map(str::to_string).or_else(|| o["currentModeId"].as_i64().map(|i| i.to_string()));
+        let mode = o["modes"].as_array().into_iter().flatten().find(|m| {
+            let id = m["id"].as_str().map(str::to_string).or_else(|| m["id"].as_i64().map(|i| i.to_string()));
+            id.is_some() && id == cur_id
+        });
+        let c = Current {
+            mode: mode.and_then(|m| Some((m["size"]["width"].as_u64()? as u32, m["size"]["height"].as_u64()? as u32, m["refreshRate"].as_f64()?))),
+            scale: o["scale"].as_f64(),
+            pos: o["pos"]["x"].as_i64().zip(o["pos"]["y"].as_i64()).map(|(x, y)| (x as i32, y as i32)),
+            primary: o["priority"].as_i64() == Some(1) || o["primary"].as_bool() == Some(true),
+            hdr: o["hdr"].as_bool(),
+            vrr: o["vrrPolicy"].as_i64().map(|p| match p {
+                0 => "never".to_string(),
+                1 => "always".to_string(),
+                _ => "automatic".to_string(),
+            }),
+        };
+        out.insert(name.to_string(), c);
+    }
+    out
+}
+
+/// Connected monitors, from DRM connectors and EDID (+ KDE's current modes).
+pub fn read_monitors() -> Vec<Monitor> {
+    let Ok(rd) = fs::read_dir("/sys/class/drm") else { return Vec::new() };
+    let kde = Command::new("kscreen-doctor").arg("-j").stderr(Stdio::null()).output().ok().map(|o| parse_kscreen(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
+    let mut v: Vec<Monitor> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let (card, conn) = name.strip_prefix("card")?.split_once('-')?;
+            let d = e.path();
+            if read(d.join("status")).as_deref() != Some("connected") || conn.starts_with("Writeback") {
+                return None;
+            }
+            let modes: Vec<String> = read(d.join("modes")).unwrap_or_default().lines().map(str::to_string).fold(Vec::new(), |mut a, m| {
+                if !a.contains(&m) {
+                    a.push(m);
+                }
+                a
+            });
+            Some(Monitor {
+                connector: conn.to_string(),
+                card: card.parse().ok(),
+                enabled: read(d.join("enabled")).as_deref() == Some("enabled"),
+                edid: fs::read(d.join("edid")).ok().and_then(|b| parse_edid(&b)),
+                current: kde.get(conn).cloned(),
+                modes,
+                same_as: None,
+            })
+        })
+        .collect();
+    v.sort_by(|a, b| (a.card, &a.connector).cmp(&(b.card, &b.connector)));
+    for i in 0..v.len() {
+        let key = v[i].edid.as_ref().filter(|e| !e.serial.is_empty()).map(|e| (e.maker.clone(), e.product, e.serial.clone()));
+        if let Some(k) = key {
+            if let Some(j) = (0..v.len()).find(|&j| j != i && v[j].edid.as_ref().is_some_and(|e| (e.maker.clone(), e.product, e.serial.clone()) == k)) {
+                v[i].same_as = Some(v[j].connector.clone());
+            }
+        }
+    }
+    v
+}
+
+/// "LEN" -> "Lenovo" for the usual makers.
+pub fn maker_name(code: &str) -> &str {
+    match code {
+        "LEN" => "Lenovo",
+        "HWP" => "HP",
+        "DEL" => "Dell",
+        "SAM" | "SEC" => "Samsung",
+        "GSM" => "LG",
+        "AUS" => "ASUS",
+        "ACR" => "Acer",
+        "BNQ" => "BenQ",
+        "AOC" => "AOC",
+        "MSI" | "MST" => "MSI",
+        "GBT" => "Gigabyte",
+        "PHL" => "Philips",
+        "VSC" => "ViewSonic",
+        "SNY" => "Sony",
+        "IVM" => "iiyama",
+        "EIZ" | "ENC" => "EIZO",
+        "AUO" => "AU Optronics",
+        "BOE" => "BOE",
+        "CMN" => "Innolux",
+        "APP" => "Apple",
+        "XMI" => "Xiaomi",
+        _ => code,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
+    }
+
+    // first 128 bytes of the user's Lenovo G34w-30 over DisplayPort
+    const G34W: &str = "00 ff ff ff ff ff ff 00 30 ae f1 66 5a 42 33 30 1d 20 01 04 b5 50 21 78 3b 35 45 ac 4f 46 a7 27 \
+        13 50 54 ad cf 00 81 80 81 8a 95 00 a9 c0 b3 00 b3 0a d1 c0 d1 fc e7 7c 70 a0 d0 a0 29 50 30 20 \
+        3a 00 1d 4e 31 00 00 1a 00 00 00 ff 00 55 52 33 33 30 33 42 5a 0a 20 20 20 20 00 00 00 fd 0c 30 \
+        a5 1e 1e 5c 01 0a 20 20 20 20 20 20 00 00 00 fc 00 47 33 34 77 2d 33 30 0a 20 20 20 20 20 02 54";
+
+    #[test]
+    fn edid_lenovo() {
+        let e = parse_edid(&hex(G34W)).unwrap();
+        assert_eq!(e.maker, "LEN");
+        assert_eq!(maker_name(&e.maker), "Lenovo");
+        assert_eq!(e.name, "G34w-30");
+        assert_eq!(e.serial, "UR3303BZ");
+        assert_eq!((e.width_cm, e.height_cm), (80, 33));
+        assert_eq!(e.year, 2022);
+        assert_eq!(e.refresh, Some((48, 165)));
+        assert_eq!(e.bits, Some(10));
+        assert_eq!(e.input, "DisplayPort");
+        let (w, h, hz) = e.native.unwrap();
+        assert_eq!((w, h), (3440, 1440));
+        assert!(hz > 59.0 && hz < 61.0, "{hz}");
+    }
+
+    #[test]
+    fn nvidia_line_and_pci_db() {
+        let s = parse_nv_line("00000000:01:00.0, NVIDIA GeForce RTX 5080, 7, 3, 1234, 16303, 31.52, 360.00, 41, 210, 405, 0, P8").unwrap();
+        assert_eq!(s.pci, "0000:01:00.0");
+        assert_eq!(s.busy, Some(7.0));
+        assert_eq!(s.power, Some(31.52));
+        assert_eq!(s.fan, Some(0.0));
+        assert_eq!(s.pstate, "P8");
+        let n = parse_nv_line("00000000:01:00.0, NVIDIA X, [N/A], [N/A], 1, 2, [N/A], [N/A], 40, 1, 1, [N/A], P0").unwrap();
+        assert_eq!(n.power, None);
+        let db = "# c\n10de  NVIDIA Corporation\n\t2c02  GB203 [GeForce RTX 5080]\n\t\t1043 8a3c  sub\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t13c0  Granite Ridge [Radeon Graphics]\n";
+        assert_eq!(lookup_pci(db, "0x10de", "0x2c02").map(|x| marketing(&x.1)), Some("GeForce RTX 5080".into()));
+        assert_eq!(lookup_pci(db, "0x1002", "0x13c0").map(|x| marketing(&x.1)), Some("Radeon Graphics".into()));
+        assert_eq!(lookup_pci(db, "0x10de", "0x9999"), None);
+    }
+
+    #[test]
+    fn kscreen_json() {
+        let j = r#"{"outputs":[{"name":"DP-3","enabled":true,"currentModeId":"2","priority":1,"scale":1.25,
+            "pos":{"x":1920,"y":0},"vrrPolicy":2,"hdr":false,
+            "modes":[{"id":"1","refreshRate":60.0,"size":{"width":3440,"height":1440}},
+                     {"id":"2","refreshRate":164.9,"size":{"width":3440,"height":1440}}]},
+            {"name":"HDMI-A-2","enabled":false,"modes":[]}]}"#;
+        let k = parse_kscreen(j);
+        assert_eq!(k.len(), 1);
+        let c = &k["DP-3"];
+        assert_eq!(c.mode, Some((3440, 1440, 164.9)));
+        assert_eq!(c.scale, Some(1.25));
+        assert!(c.primary);
+        assert_eq!(c.vrr.as_deref(), Some("automatic"));
+    }
+
+    #[test]
+    fn this_machine_does_not_panic() {
+        let _ = read_gpus();
+        let _ = read_monitors();
+    }
+}

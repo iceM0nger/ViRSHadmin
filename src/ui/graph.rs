@@ -47,6 +47,8 @@ pub struct Graph {
     area: gtk::DrawingArea,
     value: gtk::Label,
     detail: gtk::Label,
+    stats: gtk::Label,
+    title: gtk::Label,
     legend: gtk::Box,
     data: Rc<RefCell<Data>>,
 }
@@ -56,7 +58,8 @@ impl Graph {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "graph-card"]).build();
         let head = gtk::Box::builder().spacing(8).build();
         head.append(&gtk::Image::builder().icon_name(icon).css_classes(["dim-label"]).build());
-        head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
+        let title = gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        head.append(&title);
         let legend = gtk::Box::builder().spacing(10).hexpand(true).halign(gtk::Align::End).build();
         head.append(&legend);
         let value = gtk::Label::builder().css_classes(["graph-value", "numeric"]).xalign(0.0).build();
@@ -68,6 +71,8 @@ impl Graph {
         detail.set_valign(gtk::Align::Baseline);
         vals.append(&detail);
         root.append(&vals);
+        let stats = gtk::Label::builder().css_classes(["caption"]).xalign(0.0).wrap(true).max_width_chars(30).visible(false).use_markup(true).build();
+        root.append(&stats);
         root.append(&area);
         let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale, mini: false }));
         {
@@ -76,7 +81,7 @@ impl Graph {
                 let _ = draw_chart(a, cr, w as f64, h as f64, &data.borrow());
             });
         }
-        Graph { root, area, value, detail, legend, data }
+        Graph { root, area, value, detail, stats, title, legend, data }
     }
 
     /// Replace the lines with these (data, colour, filled), with legend names.
@@ -116,6 +121,16 @@ impl Graph {
         }
         self.data.borrow_mut().series = series.into_iter().map(|(_, r, c, f)| (r.clone(), c, f)).collect();
         self.area.queue_draw();
+    }
+
+    pub fn set_title(&self, t: &str) {
+        self.title.set_label(t);
+    }
+
+    /// Extra facts under the value (markup), hidden when empty.
+    pub fn set_stats(&self, markup: &str) {
+        self.stats.set_visible(!markup.is_empty());
+        self.stats.set_markup(markup);
     }
 
     pub fn set_value(&self, value: &str, detail: &str) {
@@ -482,6 +497,129 @@ impl IfaceList {
             r.rates.set_markup(&format!("<span foreground='#22c55e'>↓</span> {}  <span foreground='#f59e0b'>↑</span> {}", rate(i.rx.last()), rate(i.tx.last())));
             r.data.borrow_mut().series = vec![(i.rx.clone(), GREEN, true), (i.tx.clone(), AMBER, false)];
             r.spark.queue_draw();
+        }
+    }
+}
+
+/// Connected monitors with what their EDID and the desktop say.
+pub struct MonitorList {
+    pub root: gtk::Box,
+    list: gtk::ListBox,
+    shown: RefCell<String>,
+}
+
+impl MonitorList {
+    pub fn new() -> MonitorList {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+        let head = gtk::Box::builder().spacing(8).margin_start(4).build();
+        head.append(&gtk::Image::builder().icon_name("video-display-symbolic").css_classes(["dim-label"]).build());
+        head.append(&gtk::Label::builder().label("Monitors").css_classes(["heading"]).xalign(0.0).build());
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        root.append(&head);
+        root.append(&list);
+        MonitorList { root, list, shown: RefCell::default() }
+    }
+
+    /// `gpu_name(card)` names the GPU a connector belongs to.
+    pub fn set(&self, mons: &[crate::hostdev::Monitor], gpu_name: impl Fn(Option<u32>) -> String) {
+        use crate::hostdev::maker_name;
+        self.root.set_visible(!mons.is_empty());
+        let esc = |s: &str| gtk::glib::markup_escape_text(s).to_string();
+        let rows: Vec<(String, String, String)> = mons
+            .iter()
+            .map(|m| {
+                let e = m.edid.as_ref();
+                let title = match e {
+                    // "HP E241i", not "HP HP E241i"
+                    Some(e) if !e.name.is_empty() && e.name.to_lowercase().starts_with(&maker_name(&e.maker).to_lowercase()) => e.name.clone(),
+                    Some(e) if !e.name.is_empty() => format!("{} {}", maker_name(&e.maker), e.name),
+                    Some(e) => format!("{} monitor {:04x}", maker_name(&e.maker), e.product),
+                    None => "Monitor".into(),
+                };
+                let mut t = format!("<b>{}</b>  <span alpha='60%' size='small'>{} on {}</span>", esc(&title), esc(&m.connector), esc(&gpu_name(m.card)));
+                if m.current.as_ref().is_some_and(|c| c.primary) {
+                    t.push_str("  <span background='#7c3aed' foreground='white' weight='bold' size='small'> PRIMARY </span>");
+                }
+                if !m.enabled {
+                    t.push_str("  <span alpha='50%' size='small'>off</span>");
+                }
+                let mut l1 = Vec::new();
+                if let Some((w, h, hz)) = m.current.as_ref().and_then(|c| c.mode) {
+                    l1.push(format!("<b>{w}×{h} @ {hz:.1} Hz</b> now"));
+                }
+                if let Some((w, h, hz)) = e.and_then(|e| e.native) {
+                    l1.push(format!("native {w}×{h} @ {hz:.0} Hz"));
+                } else if let Some(mode) = m.modes.first() {
+                    l1.push(format!("native {mode}"));
+                }
+                if let Some((lo, hi)) = e.and_then(|e| e.refresh) {
+                    l1.push(format!("{lo}–{hi} Hz"));
+                }
+                if let Some(e) = e.filter(|e| e.width_cm > 0 && e.height_cm > 0) {
+                    let diag = ((e.width_cm as f64).powi(2) + (e.height_cm as f64).powi(2)).sqrt() / 2.54;
+                    l1.push(format!("{diag:.1}″ ({}×{} cm)", e.width_cm, e.height_cm));
+                }
+                if let Some(b) = e.and_then(|e| e.bits) {
+                    l1.push(format!("{b}-bit"));
+                }
+                let mut l2 = Vec::new();
+                if let Some(c) = &m.current {
+                    if let Some(s) = c.scale.filter(|s| (*s - 1.0).abs() > 0.001) {
+                        l2.push(format!("scale {:.0}%", s * 100.0));
+                    }
+                    if let Some((x, y)) = c.pos {
+                        l2.push(format!("at {x},{y}"));
+                    }
+                    if let Some(v) = &c.vrr {
+                        l2.push(format!("adaptive sync {v}"));
+                    }
+                    if c.hdr == Some(true) {
+                        l2.push("HDR on".into());
+                    }
+                }
+                if let Some(e) = e {
+                    if !e.input.is_empty() {
+                        l2.push(e.input.to_string());
+                    }
+                    if e.year > 0 {
+                        l2.push(format!("made {}", e.year));
+                    }
+                    if !e.serial.is_empty() {
+                        l2.push(format!("serial {}", esc(&e.serial)));
+                    }
+                }
+                if let Some(o) = &m.same_as {
+                    l2.push(format!("same screen also on {} (second input)", esc(o)));
+                }
+                if m.modes.len() > 1 {
+                    l2.push(format!("{} modes", m.modes.len()));
+                }
+                (t, l1.join(" · "), l2.join(" · "))
+            })
+            .collect();
+        let key = format!("{rows:?}");
+        if *self.shown.borrow() == key {
+            return;
+        }
+        *self.shown.borrow_mut() = key;
+        self.list.remove_all();
+        for (t, l1, l2) in rows {
+            let b = gtk::Box::builder().spacing(12).margin_top(10).margin_bottom(10).margin_start(12).margin_end(12).build();
+            b.append(&gtk::Image::builder().icon_name("video-display-symbolic").pixel_size(28).valign(gtk::Align::Center).css_classes(["dim-label"]).build());
+            let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).hexpand(true).build();
+            for (m, cls) in [(t, None), (l1, None), (l2, Some("dim-label"))] {
+                if m.is_empty() {
+                    continue;
+                }
+                let l = gtk::Label::builder().use_markup(true).label(m).xalign(0.0).wrap(true).selectable(true).build();
+                if let Some(c) = cls {
+                    l.add_css_class(c);
+                    l.add_css_class("caption");
+                }
+                text.append(&l);
+            }
+            b.append(&text);
+            self.list.append(&gtk::ListBoxRow::builder().child(&b).activatable(false).focusable(false).build());
         }
     }
 }
