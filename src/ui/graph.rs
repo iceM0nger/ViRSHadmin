@@ -1,0 +1,356 @@
+//! Live graph cards: smooth area charts over the last 60 s, and a per-core
+//! load grid grouped by CCD.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::cairo;
+
+use crate::hoststats::{HISTORY, Ring};
+
+pub type Rgb = (f64, f64, f64);
+
+pub const VIOLET: Rgb = (0.545, 0.361, 0.965);
+pub const CYAN: Rgb = (0.024, 0.714, 0.831);
+pub const GREEN: Rgb = (0.133, 0.773, 0.369);
+pub const AMBER: Rgb = (0.961, 0.620, 0.043);
+pub const BLUE: Rgb = (0.231, 0.510, 0.965);
+pub const PINK: Rgb = (0.925, 0.282, 0.600);
+pub const ORANGE: Rgb = (0.976, 0.451, 0.086);
+pub const RED: Rgb = (0.937, 0.267, 0.267);
+pub const TEAL: Rgb = (0.078, 0.722, 0.651);
+
+/// Colours for temperature lines, in order.
+pub const PALETTE: [Rgb; 6] = [ORANGE, PINK, CYAN, GREEN, VIOLET, AMBER];
+
+#[derive(Clone, Copy)]
+pub enum Scale {
+    /// fixed 0..=max (percent graphs)
+    Fixed(f64),
+    /// 0..=a rounded-up maximum of what's shown, at least `min`
+    Auto { min: f64 },
+    /// around what's shown (temperatures), never narrower than `span`
+    Range { span: f64 },
+}
+
+struct Data {
+    series: Vec<(Ring, Rgb, bool)>,
+    scale: Scale,
+}
+
+/// One card: title, legend, big current value, and the chart.
+pub struct Graph {
+    pub root: gtk::Box,
+    area: gtk::DrawingArea,
+    value: gtk::Label,
+    detail: gtk::Label,
+    legend: gtk::Box,
+    data: Rc<RefCell<Data>>,
+}
+
+impl Graph {
+    pub fn new(title: &str, icon: &str, scale: Scale) -> Graph {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "graph-card"]).build();
+        let head = gtk::Box::builder().spacing(8).build();
+        head.append(&gtk::Image::builder().icon_name(icon).css_classes(["dim-label"]).build());
+        head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
+        let legend = gtk::Box::builder().spacing(10).hexpand(true).halign(gtk::Align::End).build();
+        head.append(&legend);
+        let value = gtk::Label::builder().css_classes(["graph-value", "numeric"]).xalign(0.0).build();
+        let detail = gtk::Label::builder().css_classes(["dim-label", "caption"]).xalign(0.0).max_width_chars(22).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let area = gtk::DrawingArea::builder().content_height(110).hexpand(true).build();
+        root.append(&head);
+        let vals = gtk::Box::builder().spacing(10).build();
+        vals.append(&value);
+        detail.set_valign(gtk::Align::Baseline);
+        vals.append(&detail);
+        root.append(&vals);
+        root.append(&area);
+        let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale }));
+        {
+            let data = data.clone();
+            area.set_draw_func(move |a, cr, w, h| {
+                let _ = draw_chart(a, cr, w as f64, h as f64, &data.borrow());
+            });
+        }
+        Graph { root, area, value, detail, legend, data }
+    }
+
+    /// Replace the lines with these (data, colour, filled), with legend names.
+    pub fn set(&self, series: Vec<(&str, &Ring, Rgb, bool)>) {
+        // rebuild the legend only when the names change
+        let names: Vec<String> = series.iter().map(|s| s.0.to_string()).collect();
+        let cur: Vec<String> = {
+            let mut v = Vec::new();
+            let mut c = self.legend.first_child();
+            while let Some(w) = c {
+                if let Some(l) = w.last_child().and_downcast::<gtk::Label>() {
+                    v.push(l.label().to_string());
+                }
+                c = w.next_sibling();
+            }
+            v
+        };
+        if names != cur {
+            while let Some(c) = self.legend.first_child() {
+                self.legend.remove(&c);
+            }
+            if series.len() > 1 {
+                for (name, _, rgb, _) in &series {
+                    let b = gtk::Box::builder().spacing(4).build();
+                    let dot = gtk::DrawingArea::builder().content_width(8).content_height(8).valign(gtk::Align::Center).build();
+                    let rgb = *rgb;
+                    dot.set_draw_func(move |_, cr, w, h| {
+                        cr.set_source_rgb(rgb.0, rgb.1, rgb.2);
+                        cr.arc(w as f64 / 2.0, h as f64 / 2.0, 4.0, 0.0, std::f64::consts::TAU);
+                        let _ = cr.fill();
+                    });
+                    b.append(&dot);
+                    b.append(&gtk::Label::builder().label(*name).css_classes(["caption"]).build());
+                    self.legend.append(&b);
+                }
+            }
+        }
+        self.data.borrow_mut().series = series.into_iter().map(|(_, r, c, f)| (r.clone(), c, f)).collect();
+        self.area.queue_draw();
+    }
+
+    pub fn set_value(&self, value: &str, detail: &str) {
+        self.value.set_label(value);
+        self.detail.set_label(detail);
+    }
+}
+
+fn nice_max(v: f64) -> f64 {
+    if v <= 0.0 {
+        return 1.0;
+    }
+    let mag = 10f64.powf(v.log10().floor());
+    for m in [1.0, 2.0, 2.5, 5.0, 10.0] {
+        if v <= m * mag {
+            return m * mag;
+        }
+    }
+    10.0 * mag
+}
+
+fn draw_chart(a: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, d: &Data) -> Result<(), cairo::Error> {
+    let fg = a.color();
+    let (fr, fgc, fb) = (fg.red() as f64, fg.green() as f64, fg.blue() as f64);
+    let (top, bottom) = (4.0, h - 2.0);
+
+    // vertical range
+    let all = d.series.iter().flat_map(|s| s.0.0.iter().copied());
+    let (lo, hi) = match d.scale {
+        Scale::Fixed(m) => (0.0, m),
+        Scale::Auto { min } => (0.0, nice_max(all.fold(min, f64::max))),
+        Scale::Range { span } => {
+            let (mn, mx) = all.fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+            if mn > mx {
+                (0.0, span)
+            } else {
+                let mid = (mn + mx) / 2.0;
+                let half = ((mx - mn) / 2.0 + 3.0).max(span / 2.0);
+                ((mid - half).floor().max(0.0), (mid + half).ceil())
+            }
+        }
+    };
+    let y = |v: f64| bottom - ((v - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0) * (bottom - top);
+    let step = w / (HISTORY - 1) as f64;
+
+    // grid
+    cr.set_line_width(1.0);
+    cr.set_dash(&[2.0, 4.0], 0.0);
+    cr.set_source_rgba(fr, fgc, fb, 0.10);
+    for i in 0..=3 {
+        let gy = (top + (bottom - top) * i as f64 / 3.0).round() + 0.5;
+        cr.move_to(0.0, gy);
+        cr.line_to(w, gy);
+    }
+    cr.stroke()?;
+    cr.set_dash(&[], 0.0);
+
+    for (ring, (r, g, b), filled) in &d.series {
+        let n = ring.0.len();
+        if n < 2 {
+            continue;
+        }
+        // newest on the right
+        let pts: Vec<(f64, f64)> = ring.0.iter().enumerate().map(|(i, v)| (w - (n - 1 - i) as f64 * step, y(*v))).collect();
+        let path = |cr: &cairo::Context| {
+            cr.move_to(pts[0].0, pts[0].1);
+            for win in pts.windows(2) {
+                let ((x0, y0), (x1, y1)) = (win[0], win[1]);
+                let mx = (x0 + x1) / 2.0;
+                cr.curve_to(mx, y0, mx, y1, x1, y1);
+            }
+        };
+        if *filled {
+            path(cr);
+            cr.line_to(pts[n - 1].0, bottom);
+            cr.line_to(pts[0].0, bottom);
+            cr.close_path();
+            // fade from the line's highest point, so low lines still get colour
+            let peak = pts.iter().map(|p| p.1).fold(bottom, f64::min).min(bottom - 12.0);
+            let grad = cairo::LinearGradient::new(0.0, peak, 0.0, bottom);
+            grad.add_color_stop_rgba(0.0, *r, *g, *b, 0.42);
+            grad.add_color_stop_rgba(1.0, *r, *g, *b, 0.02);
+            cr.set_source(&grad)?;
+            cr.fill()?;
+        }
+        path(cr);
+        cr.set_source_rgb(*r, *g, *b);
+        cr.set_line_width(2.0);
+        cr.set_line_join(cairo::LineJoin::Round);
+        cr.stroke()?;
+        // glowing dot on the newest value
+        let (lx, ly) = pts[n - 1];
+        cr.set_source_rgba(*r, *g, *b, 0.25);
+        cr.arc(lx - 4.0, ly, 6.0, 0.0, std::f64::consts::TAU);
+        cr.fill()?;
+        cr.set_source_rgb(*r, *g, *b);
+        cr.arc(lx - 4.0, ly, 3.0, 0.0, std::f64::consts::TAU);
+        cr.fill()?;
+    }
+    Ok(())
+}
+
+/// Load of every logical CPU as small tiles, one row block per CCD.
+pub struct CoreGrid {
+    pub root: gtk::Box,
+    rows: RefCell<Vec<(gtk::Label, Vec<(gtk::DrawingArea, gtk::Label, Rc<RefCell<f64>>)>)>>,
+    body: gtk::Box,
+    shape: RefCell<Vec<usize>>,
+}
+
+impl CoreGrid {
+    pub fn new() -> CoreGrid {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "graph-card"]).build();
+        let head = gtk::Box::builder().spacing(8).build();
+        head.append(&gtk::Image::builder().icon_name("view-grid-symbolic").css_classes(["dim-label"]).build());
+        head.append(&gtk::Label::builder().label("Cores").css_classes(["heading"]).xalign(0.0).build());
+        root.append(&head);
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        root.append(&body);
+        CoreGrid { root, rows: RefCell::default(), body, shape: RefCell::default() }
+    }
+
+    /// `groups`: (header text, cpu numbers); `load` and `mhz` per CPU.
+    pub fn set(&self, groups: &[(String, Vec<usize>)], load: &[f64], mhz: &[f64]) {
+        let shape: Vec<usize> = groups.iter().map(|g| g.1.len()).collect();
+        if *self.shape.borrow() != shape {
+            while let Some(c) = self.body.first_child() {
+                self.body.remove(&c);
+            }
+            let mut rows = Vec::new();
+            for (_, cpus) in groups {
+                let header = gtk::Label::builder().xalign(0.0).css_classes(["caption-heading"]).use_markup(true).build();
+                self.body.append(&header);
+                let flow = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .homogeneous(true)
+                    .min_children_per_line(4)
+                    .max_children_per_line(16)
+                    .valign(gtk::Align::Start)
+                    .column_spacing(4)
+                    .row_spacing(4)
+                    .build();
+                let mut tiles = Vec::new();
+                for &cpu in cpus {
+                    let level = Rc::new(RefCell::new(0.0));
+                    let area = gtk::DrawingArea::builder().content_width(34).content_height(38).build();
+                    {
+                        let level = level.clone();
+                        area.set_draw_func(move |a, cr, w, h| {
+                            let _ = draw_tile(a, cr, w as f64, h as f64, *level.borrow());
+                        });
+                    }
+                    let num = gtk::Label::builder().css_classes(["tile-label", "numeric"]).valign(gtk::Align::Center).build();
+                    let ov = gtk::Overlay::builder().child(&area).tooltip_text(format!("CPU {cpu}")).build();
+                    ov.add_overlay(&num);
+                    flow.insert(&ov, -1);
+                    if let Some(c) = ov.parent() {
+                        c.set_focusable(false);
+                    }
+                    tiles.push((area, num, level));
+                }
+                self.body.append(&flow);
+                rows.push((header, tiles));
+            }
+            *self.rows.borrow_mut() = rows;
+            *self.shape.borrow_mut() = shape;
+        }
+        for ((title, cpus), (header, tiles)) in groups.iter().zip(self.rows.borrow().iter()) {
+            let avg = if cpus.is_empty() { 0.0 } else { cpus.iter().map(|c| load.get(*c).copied().unwrap_or(0.0)).sum::<f64>() / cpus.len() as f64 };
+            let clocks: Vec<f64> = cpus.iter().filter_map(|c| mhz.get(*c).copied()).filter(|m| *m > 0.0).collect();
+            let clock = if clocks.is_empty() { String::new() } else { format!(" · {:.2} GHz avg", clocks.iter().sum::<f64>() / clocks.len() as f64 / 1000.0) };
+            header.set_markup(&format!("{title}  <span alpha='60%'>{avg:.0}%{clock}</span>"));
+            for ((area, num, level), cpu) in tiles.iter().zip(cpus) {
+                let l = load.get(*cpu).copied().unwrap_or(0.0);
+                *level.borrow_mut() = l;
+                num.set_label(&format!("{l:.0}"));
+                area.queue_draw();
+            }
+        }
+    }
+}
+
+/// Load colour: violet when quiet, through pink and orange to red when busy.
+pub fn heat(l: f64) -> Rgb {
+    let stops = [(0.0, VIOLET), (50.0, PINK), (80.0, ORANGE), (100.0, RED)];
+    for win in stops.windows(2) {
+        let ((a, ca), (b, cb)) = (win[0], win[1]);
+        if l <= b {
+            let t = ((l - a) / (b - a)).clamp(0.0, 1.0);
+            return (ca.0 + (cb.0 - ca.0) * t, ca.1 + (cb.1 - ca.1) * t, ca.2 + (cb.2 - ca.2) * t);
+        }
+    }
+    RED
+}
+
+fn rounded(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    use std::f64::consts::{FRAC_PI_2, PI};
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, 3.0 * FRAC_PI_2);
+    cr.close_path();
+}
+
+fn draw_tile(a: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, load: f64) -> Result<(), cairo::Error> {
+    let fg = a.color();
+    rounded(cr, 0.0, 0.0, w, h, 6.0);
+    cr.set_source_rgba(fg.red() as f64, fg.green() as f64, fg.blue() as f64, 0.06);
+    cr.fill_preserve()?;
+    cr.clip();
+    let (r, g, b) = heat(load);
+    let fill = (h * load / 100.0).max(if load > 0.5 { 2.0 } else { 0.0 });
+    let grad = cairo::LinearGradient::new(0.0, h - fill, 0.0, h);
+    grad.add_color_stop_rgba(0.0, r, g, b, 0.95);
+    grad.add_color_stop_rgba(1.0, r, g, b, 0.55);
+    cr.set_source(&grad)?;
+    cr.rectangle(0.0, h - fill, w, fill);
+    cr.fill()?;
+    cr.reset_clip();
+    Ok(())
+}
+
+pub const CSS: &str = r#"
+.graph-card { padding: 12px 14px 10px; }
+.graph-value { font-size: 22px; font-weight: 800; }
+.tile-label { font-size: 10px; font-weight: 700; }
+"#;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nice_maxima() {
+        assert_eq!(super::nice_max(0.0), 1.0);
+        assert_eq!(super::nice_max(3.2), 5.0);
+        assert_eq!(super::nice_max(180.0), 200.0);
+        assert_eq!(super::nice_max(1_100_000.0), 2_000_000.0);
+    }
+}

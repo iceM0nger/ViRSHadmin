@@ -15,7 +15,7 @@ pub const X11_CLASS: &str = "virshadmin";
 
 pub const MIN_OPACITY: f64 = 0.30;
 
-const ICON_SVG: &[u8] = include_bytes!("../../data/icons/io.github.icem0nger.ViRSHadmin.svg");
+pub const ICON_SVG: &[u8] = include_bytes!("../../data/icons/io.github.icem0nger.ViRSHadmin.svg");
 
 /// Make the app icon available even when ViRSHadmin isn't installed (cargo run):
 /// drop the embedded SVG into a cache dir and add it to the icon theme search path.

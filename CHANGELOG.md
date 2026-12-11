@@ -6,7 +6,20 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Live graphs** at the top of the Info tab, for the PC ViRSHadmin runs on. They update every second and show the last 60 seconds:
+  - **Cores:** a tile per thread, coloured by load, grouped by CCD with its L3 size, temperature and average clock (the 3D V-Cache CCD is marked)
+  - **Processor:** total load, top clock, CPU temperature
+  - **Memory:** RAM and swap
+  - **Network:** down/up on physical interfaces
+  - **Disks:** read/write on whole disks
+  - **Temperatures:** CPU, GPU, RAM, NVMe
+  - **Graphics:** load and VRAM of the GPUs the host can see (a passed-through GPU belongs to its VM)
+
+  Remote connections don't show the graphs
+
 ### Fixed
+- **Tray icon missing on KDE Plasma:** the icon is now sent as image data, so the panel doesn't have to find a file, and it's filed as an application. Before this, closing the window could leave ViRSHadmin running with no icon anywhere
 - The window remembers its size and whether it was maximized. It's saved shortly after you resize and again when you close or quit, so it's also kept after a logout or crash
 
 ## [0.1.6] - 2026-12-11

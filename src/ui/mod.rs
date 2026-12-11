@@ -2,6 +2,7 @@
 
 pub mod banner;
 pub mod dialogs;
+pub mod graph;
 pub mod info;
 pub mod settings;
 #[cfg(target_os = "linux")]
@@ -88,6 +89,8 @@ pub struct App {
     pub banner: banner::Banner,
     /// this start was counted for the NEW BUILD marker
     pub run_counted: Cell<bool>,
+    /// live host numbers for the Info tab's graphs
+    pub sampler: RefCell<crate::hoststats::Sampler>,
 }
 
 impl App {
@@ -309,6 +312,9 @@ impl App {
     pub fn load_host_info(self: &Rc<Self>) {
         self.host_info.set_loading();
         self.vm.info.set_loading();
+        let local = crate::hostinfo::is_local_uri(&self.uri());
+        self.host_info.set_live(local);
+        self.vm.info.set_live(local);
         self.run(
             |b| b.host_report(),
             |app, r| match r {
@@ -501,7 +507,7 @@ pub fn build(application: &adw::Application) {
     // before any window exists, so every window picks the icon up
     let icon_dir = settings::register_icon();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("{CSS}{}", banner::CSS));
+    provider.load_from_string(&format!("{CSS}{}{}", banner::CSS, graph::CSS));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("display"),
         &provider,
@@ -635,6 +641,7 @@ pub fn build(application: &adw::Application) {
         told_tray: Cell::new(false),
         banner,
         run_counted: Cell::new(false),
+        sampler: RefCell::new(crate::hoststats::Sampler::new()),
     });
     app.vm.wire(&app);
 
@@ -780,6 +787,20 @@ pub fn build(application: &adw::Application) {
     // web UI runs alongside the window (Settings → Web UI, or --no-web to skip)
     if !NO_WEB.with(|n| n.get()) {
         app.start_web();
+    }
+    // live graphs: sample once a second while the window is up, so the
+    // history is already there when you open Info
+    {
+        let app = app.clone();
+        glib::timeout_add_local(Duration::from_secs(1), move || {
+            if app.window.is_visible() {
+                let mut s = app.sampler.borrow_mut();
+                s.sample();
+                app.host_info.update_live(&s.hist);
+                app.vm.info.update_live(&s.hist);
+            }
+            glib::ControlFlow::Continue
+        });
     }
     // remember the size shortly after resizing stops (also survives logout/crash)
     {

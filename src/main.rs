@@ -2,6 +2,7 @@ mod backend;
 mod config;
 mod domxml;
 mod hostinfo;
+mod hoststats;
 mod platform;
 mod ui;
 mod web;

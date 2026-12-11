@@ -7,7 +7,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
+use super::graph::{self, CoreGrid, Graph, Scale};
 use crate::hostinfo::{self, Section};
+use crate::hoststats::History;
 
 pub struct InfoView {
     pub root: adw::PreferencesPage,
@@ -15,6 +17,162 @@ pub struct InfoView {
     text: RefCell<String>,
     copy_btn: gtk::Button,
     pub refresh_btn: gtk::Button,
+    live: Live,
+}
+
+/// The "Live" graphs at the top of the Info view.
+struct Live {
+    group: adw::PreferencesGroup,
+    cpu: Graph,
+    cores: CoreGrid,
+    mem: Graph,
+    net: Graph,
+    disk: Graph,
+    temp: Graph,
+    gpu: Graph,
+}
+
+impl Live {
+    fn new() -> Live {
+        let group = adw::PreferencesGroup::builder()
+            .title("Live")
+            .description("This PC, updated every second · last 60 seconds")
+            .visible(false)
+            .build();
+        let l = Live {
+            cpu: Graph::new("Processor", "power-profile-performance-symbolic", Scale::Fixed(100.0)),
+            cores: CoreGrid::new(),
+            mem: Graph::new("Memory", "media-flash-symbolic", Scale::Fixed(100.0)),
+            net: Graph::new("Network", "network-transmit-receive-symbolic", Scale::Auto { min: 64.0 * 1024.0 }),
+            disk: Graph::new("Disks", "drive-harddisk-symbolic", Scale::Auto { min: 1024.0 * 1024.0 }),
+            temp: Graph::new("Temperatures", "weather-clear-symbolic", Scale::Range { span: 20.0 }),
+            gpu: Graph::new("Graphics", "video-display-symbolic", Scale::Fixed(100.0)),
+            group,
+        };
+        // two cards per row when there's room, one when narrow
+        let flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .homogeneous(true)
+            .min_children_per_line(1)
+            .max_children_per_line(2)
+            .column_spacing(12)
+            .row_spacing(12)
+            .build();
+        for w in [&l.cpu.root, &l.mem.root, &l.net.root, &l.disk.root, &l.temp.root, &l.gpu.root] {
+            w.set_width_request(280);
+            flow.insert(w, -1);
+        }
+        // FlowBox children are focusable rows; the cards aren't clickable
+        let mut c = flow.first_child();
+        while let Some(w) = c {
+            w.set_focusable(false);
+            c = w.next_sibling();
+        }
+        let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+        col.append(&l.cores.root);
+        col.append(&flow);
+        l.group.add(&col);
+        l
+    }
+
+    fn update(&self, h: &History) {
+        if !h.ready {
+            return;
+        }
+        // processor
+        let cpu_temp = h.temps.iter().find(|t| t.label == "CPU").map(|t| format!("{:.0} °C", t.hist.last()));
+        let clocks: Vec<f64> = h.mhz.iter().copied().filter(|m| *m > 0.0).collect();
+        let top = clocks.iter().copied().fold(0.0, f64::max);
+        let detail = [
+            Some(format!("{} threads", h.cores.len())),
+            (top > 0.0).then(|| format!("up to {:.2} GHz", top / 1000.0)),
+            cpu_temp,
+        ];
+        self.cpu.set_value(&format!("{:.0}%", h.cpu.last()), &detail.into_iter().flatten().collect::<Vec<_>>().join(" · "));
+        self.cpu.set(vec![("CPU", &h.cpu, graph::VIOLET, true)]);
+
+        // cores by CCD
+        let groups: Vec<(String, Vec<usize>)> = if h.groups.len() > 1 {
+            h.groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    let temp = h.ccd_temp.get(i).map(|t| format!(" · {t:.0} °C")).unwrap_or_default();
+                    let tag = if g.tag.is_empty() { String::new() } else { format!(" · {}", g.tag) };
+                    (format!("<b>CCD {i}</b>{tag} · {} MiB L3{temp}", g.l3_kib / 1024), g.cpus.clone())
+                })
+                .collect()
+        } else {
+            vec![("<b>All cores</b>".into(), (0..h.cores.len()).collect())]
+        };
+        self.cores.set(&groups, &h.cores, &h.mhz);
+
+        // memory
+        self.mem.set_value(
+            &format!("{:.0}%", h.mem.last()),
+            &format!(
+                "{} of {}{}",
+                hostinfo::bytes(h.mem_used),
+                hostinfo::bytes(h.mem_total),
+                if h.swap_total > 0 { format!(" · swap {}", hostinfo::bytes(h.swap_used)) } else { String::new() }
+            ),
+        );
+        let mut mem = vec![("RAM", &h.mem, graph::CYAN, true)];
+        if h.swap_total > 0 {
+            mem.push(("Swap", &h.swap, graph::AMBER, false));
+        }
+        self.mem.set(mem);
+
+        // network and disks
+        self.net.set_value(&format!("↓ {}", rate(h.net_rx.last())), &format!("↑ {}", rate(h.net_tx.last())));
+        self.net.set(vec![("Down", &h.net_rx, graph::GREEN, true), ("Up", &h.net_tx, graph::AMBER, true)]);
+        self.disk.set_value(&format!("R {}", rate(h.disk_r.last())), &format!("W {}", rate(h.disk_w.last())));
+        self.disk.set(vec![("Read", &h.disk_r, graph::BLUE, true), ("Write", &h.disk_w, graph::PINK, true)]);
+
+        // temperatures
+        self.temp.root.set_visible(!h.temps.is_empty());
+        if let Some(hot) = h.temps.iter().max_by(|a, b| a.hist.last().total_cmp(&b.hist.last())) {
+            let others = h.temps.iter().map(|t| format!("{} {:.0}°", t.label, t.hist.last())).collect::<Vec<_>>().join(" · ");
+            self.temp.set_value(&format!("{:.0} °C", hot.hist.last()), &format!("hottest: {} · {others}", hot.label));
+        }
+        self.temp.set(h.temps.iter().enumerate().map(|(i, t)| (t.label.as_str(), &t.hist, graph::PALETTE[i % graph::PALETTE.len()], false)).collect());
+
+        // GPUs the host can see (a passed-through card belongs to its VM)
+        self.gpu.root.set_visible(!h.gpus.is_empty());
+        if let Some(g) = h.gpus.first() {
+            let vram = if g.vram_total > 0 { format!(" · VRAM {} of {}", hostinfo::bytes(g.vram_used), hostinfo::bytes(g.vram_total)) } else { String::new() };
+            let more = if h.gpus.len() > 1 { format!(" · +{} more", h.gpus.len() - 1) } else { String::new() };
+            self.gpu.set_value(&format!("{:.0}%", g.busy.last()), &format!("{}{vram}{more}", g.name));
+        }
+        self.gpu.set(h.gpus.iter().enumerate().map(|(i, g)| (g.name.as_str(), &g.busy, if i == 0 { graph::TEAL } else { graph::PINK }, i == 0)).collect());
+    }
+}
+
+/// Let the page grow wider than libadwaita's usual 600 px, so graph cards
+/// sit two per row (the page's own clamp has no setter in libadwaita 1.5).
+fn widen(w: &gtk::Widget, max: i32) {
+    if let Some(c) = w.downcast_ref::<adw::Clamp>() {
+        c.set_maximum_size(max);
+        c.set_tightening_threshold(max * 3 / 4);
+        return;
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        widen(&c, max);
+        child = c.next_sibling();
+    }
+}
+
+/// "12.3 MB/s"
+fn rate(bps: f64) -> String {
+    let units = ["B/s", "KB/s", "MB/s", "GB/s"];
+    let mut v = bps;
+    let mut u = 0;
+    while v >= 1000.0 && u < units.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 { format!("{v:.0} {}", units[u]) } else { format!("{v:.1} {}", units[u]) }
 }
 
 impl InfoView {
@@ -36,7 +194,10 @@ impl InfoView {
         suffix.append(&refresh_btn);
         head.set_header_suffix(Some(&suffix));
         root.add(&head);
-        let v = Rc::new(InfoView { root, groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn });
+        let live = Live::new();
+        root.add(&live.group);
+        widen(root.upcast_ref(), 1080);
+        let v = Rc::new(InfoView { root, groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
         {
             let w = Rc::downgrade(&v);
             v.copy_btn.connect_clicked(move |b| {
@@ -50,6 +211,18 @@ impl InfoView {
         }
         v.set_loading();
         v
+    }
+
+    /// Show or hide the live graphs (only for the PC this runs on).
+    pub fn set_live(&self, on: bool) {
+        self.live.group.set_visible(on);
+    }
+
+    /// New samples: redraw if this view is on screen.
+    pub fn update_live(&self, h: &History) {
+        if self.live.group.is_visible() && self.root.is_mapped() {
+            self.live.update(h);
+        }
     }
 
     fn clear(&self) {
