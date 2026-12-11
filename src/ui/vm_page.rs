@@ -59,6 +59,8 @@ pub struct VmPage {
     updating: Cell<bool>,
     state: Cell<Option<VmState>>,
 
+    pub info: Rc<super::info::InfoView>,
+    title: adw::WindowTitle,
     pill: gtk::Label,
     start_btn: gtk::Button,
     banner: adw::Banner,
@@ -129,7 +131,19 @@ impl VmPage {
         let more_btn = gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&more).build();
 
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).build()));
+        // VM name in the header; the tabs get their own row below, so all
+        // seven fit with their labels (they were cut to "…" in the header)
+        let title = adw::WindowTitle::new("", "");
+        header.set_title_widget(Some(&title));
+        let switcher = adw::ViewSwitcher::builder().stack(&stack).policy(adw::ViewSwitcherPolicy::Wide).halign(gtk::Align::Center).build();
+        let tabs_bar = gtk::Box::builder().css_classes(["tabs-bar"]).build();
+        tabs_bar.append(&gtk::ScrolledWindow::builder()
+            .child(&switcher)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .hexpand(true)
+            .build());
         header.pack_start(&start_btn);
         header.pack_start(&power_box);
         header.pack_start(&pill);
@@ -137,6 +151,10 @@ impl VmPage {
         header.pack_end(&console_btn);
 
         let banner = adw::Banner::new("The VM is running — hardware changes are saved now and apply after a full shut down and start.");
+
+        // ---------------------------------------------------- info (host)
+        let info = super::info::InfoView::new(Some("The machine this VM runs on"));
+        stack.add_titled_with_icon(&info.root, Some("info"), "Info", "computer-symbolic");
 
         // ---------------------------------------------------- overview
         let ov_state = adw::ActionRow::builder().title("State").build();
@@ -257,8 +275,11 @@ impl VmPage {
 
         let root = adw::ToolbarView::new();
         root.add_top_bar(&header);
+        root.add_top_bar(&tabs_bar);
         root.add_top_bar(&banner);
         root.set_content(Some(&stack));
+        // Info is first in the tab row, but a VM opens on its Overview
+        stack.set_visible_child_name("overview");
 
         let actions = gio::SimpleActionGroup::new();
         root.insert_action_group("vm", Some(&actions));
@@ -272,6 +293,8 @@ impl VmPage {
             cfg: RefCell::new(None),
             updating: Cell::new(false),
             state: Cell::new(None),
+            info,
+            title,
             pill,
             start_btn,
             banner,
@@ -315,7 +338,7 @@ impl VmPage {
     }
 
     pub fn show_tab(&self, i: i32) {
-        let names = ["overview", "hardware", "devices", "snapshots", "xml"];
+        let names = ["info", "overview", "hardware", "devices", "snapshots", "xml"];
         if let Some(n) = names.get((i - 1).max(0) as usize) {
             self.stack.set_visible_child_name(n);
         }
@@ -428,6 +451,7 @@ impl VmPage {
     /// Show a different VM.
     pub fn open(&self, app: &Rc<App>, name: &str) {
         *self.name.borrow_mut() = name.to_string();
+        self.title.set_title(name);
         *self.cfg.borrow_mut() = None;
         *self.xml_root.borrow_mut() = None;
         self.state.set(None);

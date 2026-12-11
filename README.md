@@ -17,6 +17,7 @@ manage your VMs from a phone or another PC.
 
 ## Features
 - Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI
+- **Info** tab with everything about the host: board, CPU and its core groups (3D V-Cache CCD on X3D), RAM modules, huge pages, IOMMU/vfio, UEFI/Secure Boot/TPM support, pools and networks, with Copy as text
 - VM list with live state, CPU % and memory, refreshed every 2 s
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
@@ -93,7 +94,7 @@ sudo systemctl restart virshadmin-web
 Then open `http://<server-ip>:8090`. The service file is `data/virshadmin-web.service`; change
 `--uri`, `--port` or drop `--lan` there.
 
-Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…5` tabs · `Ctrl+Q` quit
+Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…6` tabs · `Ctrl+Q` quit
 
 ## Build (Arch)
 ```bash

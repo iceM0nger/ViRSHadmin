@@ -1,6 +1,7 @@
 //! Main window: connection picker + VM list on the left, VM details on the right.
 
 pub mod dialogs;
+pub mod info;
 pub mod settings;
 #[cfg(target_os = "linux")]
 pub mod tray;
@@ -23,6 +24,7 @@ use crate::backend::{Backend, HostInfo, VmState, VmSummary};
 use crate::config::Config;
 
 pub const CSS: &str = r#"
+.tabs-bar { padding: 0 6px 6px; border-bottom: 1px solid alpha(@view_fg_color, 0.08); }
 .dot { min-width: 10px; min-height: 10px; border-radius: 5px; }
 .state-running { background: @success_color; }
 .state-paused { background: @warning_color; }
@@ -67,6 +69,9 @@ pub struct App {
     pub content_stack: gtk::Stack,
     pub host_page: adw::StatusPage,
     pub host_details: gtk::Label,
+    /// host page: "connecting…/error" status, or the Info view once connected
+    pub host_stack: gtk::Stack,
+    pub host_info: Rc<info::InfoView>,
     pub content_page: adw::NavigationPage,
     pub new_vm_btn: gtk::Button,
     /// bumped on every reconnect so late results from the old connection are dropped
@@ -225,6 +230,7 @@ impl App {
         self.host_page.set_title(&format!("Connecting to {}…", conn.name));
         self.host_page.set_description(Some(&conn.uri));
         self.host_details.set_visible(false);
+        self.host_stack.set_visible_child_name("status");
         {
             let mut cfg = self.config.borrow_mut();
             cfg.last = Some(conn.uri.clone());
@@ -251,6 +257,7 @@ impl App {
                     *app.host.borrow_mut() = Some(h);
                     app.new_vm_btn.set_sensitive(true);
                     app.refresh();
+                    app.load_host_info();
                 }
                 Err(err) => {
                     app.host_page.set_icon_name(Some("network-error-symbolic"));
@@ -264,7 +271,28 @@ impl App {
         });
     }
 
+    /// Read host facts for both Info views (VM tab and host page).
+    pub fn load_host_info(self: &Rc<Self>) {
+        self.host_info.set_loading();
+        self.vm.info.set_loading();
+        self.run(
+            |b| b.host_report(),
+            |app, r| match r {
+                Ok(s) => {
+                    app.host_info.set(&s);
+                    app.vm.info.set(&s);
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    app.host_info.set_error(&msg);
+                    app.vm.info.set_error(&msg);
+                }
+            },
+        );
+    }
+
     fn show_host(&self, h: &HostInfo) {
+        self.host_stack.set_visible_child_name("info");
         self.host_page.set_icon_name(Some("computer-symbolic"));
         self.host_page.set_title("Connected");
         self.host_page.set_description(Some("Pick a VM on the left, or create a new one."));
@@ -506,9 +534,13 @@ pub fn build(application: &adw::Application) {
     // ---- content
     let host_details = gtk::Label::builder().justify(gtk::Justification::Center).selectable(true).visible(false).build();
     let host_page = adw::StatusPage::builder().icon_name("computer-symbolic").title("ViRSHadmin").child(&host_details).vexpand(true).build();
+    let host_info = info::InfoView::new(Some("Pick a VM on the left, or create a new one."));
+    let host_stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
+    host_stack.add_named(&host_page, Some("status"));
+    host_stack.add_named(&host_info.root, Some("info"));
     let host_tv = adw::ToolbarView::new();
-    host_tv.add_top_bar(&adw::HeaderBar::new());
-    host_tv.set_content(Some(&host_page));
+    host_tv.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Host", "")).build());
+    host_tv.set_content(Some(&host_stack));
 
     let vm = vm_page::VmPage::new();
     let content_stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
@@ -547,6 +579,8 @@ pub fn build(application: &adw::Application) {
         content_stack,
         host_page,
         host_details,
+        host_stack,
+        host_info,
         content_page,
         new_vm_btn: new_vm_btn.clone(),
         generation: Cell::new(0),
@@ -596,6 +630,7 @@ pub fn build(application: &adw::Application) {
     add_action("new-vm", Box::new(|app| if app.backend.borrow().is_some() { dialogs::new_vm(app) }));
     add_action("refresh", Box::new(|app| {
         app.refresh();
+        app.load_host_info();
         if app.selected.borrow().is_some() {
             app.vm.load(app);
         }
@@ -689,6 +724,11 @@ pub fn build(application: &adw::Application) {
         });
     }
     app.connect_index(start_idx);
+
+    for v in [&app.host_info, &app.vm.info] {
+        let app = app.clone();
+        v.refresh_btn.connect_clicked(move |_| app.load_host_info());
+    }
 
     // tray icon first, so the web UI address can show in its tooltip
     *app.tray.borrow_mut() = tray::spawn(&app, icon_dir);

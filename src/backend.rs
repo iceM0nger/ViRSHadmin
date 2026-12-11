@@ -155,6 +155,67 @@ impl Backend {
         })
     }
 
+    /// Everything for the Info tab. Slow-ish (several libvirt calls): run on a worker.
+    pub fn host_report(&self) -> Result<Vec<crate::hostinfo::Section>> {
+        use crate::hostinfo::{self, Raw};
+        let ni = self.conn.node_info().map_err(e)?;
+        let caps = self.conn.capabilities().unwrap_or_default();
+        let driver = self.conn.driver_type().unwrap_or_default();
+        let virttype = if driver.eq_ignore_ascii_case("qemu") { Some("kvm") } else { None };
+        let page_sizes: Vec<u32> = domxml::parse(&caps)
+            .ok()
+            .and_then(|c| c.get_child("host").and_then(|h| h.get_child("cpu")).cloned())
+            .map(|cpu| {
+                cpu.children
+                    .iter()
+                    .filter_map(|c| c.as_element())
+                    .filter(|c| c.name == "pages")
+                    .filter_map(|p| p.attributes.get("size").and_then(|s| s.parse().ok()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let free_pages = if page_sizes.is_empty() {
+            Vec::new()
+        } else {
+            self.conn
+                .free_pages(&page_sizes, 0, 1, 0)
+                .map(|v| page_sizes.iter().copied().zip(v).collect())
+                .unwrap_or_default()
+        };
+        let local = hostinfo::is_local_uri(&self.uri);
+        let raw = Raw {
+            uri: self.uri.clone(),
+            hostname: self.conn.hostname().unwrap_or_default(),
+            lib_version: self.conn.lib_version().map(version_str).unwrap_or_default(),
+            hyp_version: self.conn.hyp_version().map(hostinfo::version).unwrap_or_default(),
+            node_model: ni.model,
+            node_cpus: ni.cpus,
+            node_mhz: ni.mhz,
+            node_mem_kib: ni.memory,
+            free_bytes: self.conn.free_memory().unwrap_or(0),
+            max_vcpus: self.conn.max_vcpus(virttype).unwrap_or(0),
+            caps,
+            sysinfo: self.conn.sys_info(0).unwrap_or_default(),
+            // q35: the machine type for UEFI/Secure Boot VMs (the default i440fx reports no Secure Boot)
+            domcaps: self
+                .conn
+                .domain_capabilities(None, None, virttype.map(|_| "q35"), virttype, 0)
+                .or_else(|_| self.conn.domain_capabilities(None, None, None, virttype, 0))
+                .unwrap_or_default(),
+            free_pages,
+            pools: self.pools().unwrap_or_default().into_iter().map(|p| (p.name, p.active, p.available, p.path)).collect(),
+            networks: self.networks().unwrap_or_default().into_iter().map(|n| (n.name, n.active, n.bridge)).collect(),
+            pci_names: if local {
+                self.pci_devices().unwrap_or_default().into_iter().map(|d| (d.address, d.description)).collect()
+            } else {
+                Vec::new()
+            },
+            local: local.then(hostinfo::read_local),
+            driver,
+        };
+        Ok(hostinfo::report(&raw))
+    }
+
     pub fn list_vms(&self) -> Result<Vec<VmSummary>> {
         let mut out = Vec::new();
         for d in self.conn.list_all_domains(0).map_err(e)? {

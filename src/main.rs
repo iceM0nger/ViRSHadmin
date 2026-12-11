@@ -1,6 +1,7 @@
 mod backend;
 mod config;
 mod domxml;
+mod hostinfo;
 mod platform;
 mod ui;
 mod web;
@@ -190,7 +191,7 @@ fn main() -> gtk::glib::ExitCode {
     app.set_accels_for_action("win.settings", &["<Control>comma"]);
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
     app.set_accels_for_action("win.quit", &["<Control>q"]);
-    for i in 1..=5 {
+    for i in 1..=6 {
         app.set_accels_for_action(&format!("win.tab({i})"), &[&format!("<Alt>{i}")]);
     }
     app.connect_activate(|app| {

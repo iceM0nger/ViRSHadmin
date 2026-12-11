@@ -4,6 +4,23 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Info** tab, first in the tab row and also on the page shown when no VM is picked. It covers the host:
+  - this PC: OS, kernel, uptime, load, connection, hypervisor and libvirt versions
+  - motherboard and BIOS
+  - processor: model, cores/threads, clock, core groups by L3 cache (marks the 3D V-Cache CCD on X3D Ryzens), microcode, TSC
+  - memory: usable/available, swap, each RAM module, huge pages
+  - virtualization: KVM, IOMMU and its groups, vfio-bound devices, VM-related kernel boot options, nested virtualization, UEFI / Secure Boot / TPM / Hyper-V support
+  - storage pools and networks
+
+  **Copy** puts it all on the clipboard as text. Remote hosts show what libvirt reports
+
+### Changed
+- The VM tabs have their own row under the header, so all labels fit; the header shows the VM's name
+- `Alt+1…6` for the tabs (Info is `Alt+1`)
+
 ## [0.1.5] - 2026-12-11
 
 ### Added

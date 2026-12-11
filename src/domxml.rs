@@ -698,3 +698,71 @@ mod tests {
         assert!(c.uefi);
     }
 }
+
+/// Real-world check: `VIRSHADMIN_REAL_XML=/dir cargo test real_xml -- --ignored --nocapture`
+/// reads every *.xml there (e.g. from `virsh dumpxml --inactive --security-info`)
+/// and makes sure an unchanged Apply leaves the domain exactly as it was.
+#[cfg(test)]
+mod real_xml {
+    use super::*;
+
+    fn canon(e: &Element) -> String {
+        // compare structure, not whitespace
+        let mut out = String::new();
+        fn walk(e: &Element, depth: usize, out: &mut String) {
+            let mut attrs: Vec<_> = e.attributes.iter().collect();
+            attrs.sort();
+            out.push_str(&format!("{}<{} {:?}>", "  ".repeat(depth), e.name, attrs));
+            if let Some(t) = e.get_text() {
+                let t = t.trim();
+                if !t.is_empty() {
+                    out.push_str(t);
+                }
+            }
+            out.push('\n');
+            for c in e.children.iter().filter_map(|c| c.as_element()) {
+                walk(c, depth + 1, out);
+            }
+        }
+        walk(e, 0, &mut out);
+        out
+    }
+
+    #[test]
+    #[ignore]
+    fn real_xml_unchanged_apply() {
+        let Ok(dir) = std::env::var("VIRSHADMIN_REAL_XML") else { return };
+        let mut n = 0;
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            if f.path().extension().is_none_or(|x| x != "xml") {
+                continue;
+            }
+            let xml = std::fs::read_to_string(f.path()).unwrap();
+            let orig = parse(&xml).unwrap();
+            let c = read(&orig);
+            println!(
+                "{}: {} vCPU ({} thr), {} MiB, cpu={}, uefi={} sb={}, boot={:?} per_dev={}, gfx={}, video={}, tpm={}, disks={:?}, nics={}, hostdevs={:?}",
+                c.name, c.vcpus, c.threads, c.memory_mib, c.cpu_mode, c.uefi, c.secure_boot, c.boot_order, c.per_device_boot,
+                c.graphics, c.video, c.has_tpm,
+                c.disks.iter().map(|d| format!("{} {} {}", d.device, d.target, d.bus)).collect::<Vec<_>>(),
+                c.nics.len(),
+                c.hostdevs.iter().map(|h| format!("{} {}", h.kind, h.address)).collect::<Vec<_>>(),
+            );
+            let mut edited = orig.clone();
+            apply(&mut edited, &c).unwrap();
+            let (a, b) = (canon(&orig), canon(&edited));
+            if a != b {
+                for (i, (x, y)) in a.lines().zip(b.lines()).enumerate() {
+                    if x != y {
+                        println!("  first difference at line {i}:\n  before: {x}\n  after:  {y}");
+                        break;
+                    }
+                }
+                println!("  lines before {} / after {}", a.lines().count(), b.lines().count());
+            }
+            assert_eq!(a, b, "{}: unchanged Apply changed the XML", c.name);
+            n += 1;
+        }
+        println!("{n} domains round-tripped unchanged");
+    }
+}
