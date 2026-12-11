@@ -191,6 +191,7 @@ impl Live {
                 // the whole card opens the big GPU view
                 g.root.set_cursor_from_name(Some("pointer"));
                 g.root.set_tooltip_text(Some("Click to open this GPU's engines, memory and sensors"));
+                g.clickable("Click to open this GPU's engines, memory and sensors");
                 let click = gtk::GestureClick::new();
                 let idx = cards.len();
                 let cb = self.on_gpu.borrow().clone();
@@ -349,6 +350,7 @@ impl InfoView {
             let card = &v.live.cores.root;
             card.set_cursor_from_name(Some("pointer"));
             card.set_tooltip_text(Some("Click to open every core's graph"));
+            v.live.cores.clickable("Click to open every core's graph");
             let click = gtk::GestureClick::new();
             let w = Rc::downgrade(&v);
             click.connect_released(move |_, _, _, _| {

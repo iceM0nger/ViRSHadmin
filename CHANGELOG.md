@@ -12,6 +12,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
   - **Memory:** dedicated (VRAM) and shared (system RAM) use
   - **Power** (against its limit), **temperature**, **clocks** (core and memory) and **fan**
   - the card's details underneath: driver, PCI address, link, screens it drives
+- A small bobbing 👆 on the cards you can click to open (Cores and every GPU), and the pointing-hand cursor over them
 
 ### Changed
 - The opened Cores view's graphs are 4× bigger: 4 per row, with a larger core number and label

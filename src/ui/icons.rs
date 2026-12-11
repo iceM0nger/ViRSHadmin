@@ -101,6 +101,11 @@ pub fn decorate(w: &gtk::Widget) {
     }
 }
 
+/// A small 👆 that bobs, for cards you can click to open.
+pub fn tap_hint(tip: &str) -> gtk::Label {
+    gtk::Label::builder().label("👆").css_classes(["tap-hint"]).tooltip_text(tip).valign(gtk::Align::Center).build()
+}
+
 fn strip_markup(s: &str) -> String {
     let mut out = String::new();
     let mut tag = false;
@@ -116,6 +121,13 @@ fn strip_markup(s: &str) -> String {
 }
 
 pub const CSS: &str = r#"
+@keyframes tap-bob {
+  0%   { transform: translateY(0) scale(1); opacity: 0.55; }
+  45%  { transform: translateY(-3px) scale(1.12); opacity: 1; }
+  60%  { transform: translateY(1px) scale(0.94); opacity: 1; }
+  100% { transform: translateY(0) scale(1); opacity: 0.55; }
+}
+.tap-hint { font-size: 15px; animation: tap-bob 1.6s ease-in-out infinite; }
 .ico { padding: 5px; border-radius: 8px; -gtk-icon-size: 14px; }
 .ico-violet { color: #8b5cf6; background-color: alpha(#8b5cf6, 0.16); }
 .ico-cyan   { color: #06b6d4; background-color: alpha(#06b6d4, 0.16); }

@@ -135,6 +135,16 @@ impl Graph {
     }
 
     /// Chart height in pixels (the big views use taller charts).
+    /// Mark the card as one you can click to open (a bobbing hand in its header).
+    pub fn clickable(&self, tip: &str) {
+        // on the value line: the header is already full on narrow cards
+        if let Some(vals) = self.value.parent().and_downcast::<gtk::Box>() {
+            let h = super::icons::tap_hint(tip);
+            h.set_halign(gtk::Align::End);
+            vals.append(&h);
+        }
+    }
+
     pub fn set_chart_height(&self, h: i32) {
         self.area.set_content_height(h);
     }
@@ -249,6 +259,7 @@ pub struct CoreGrid {
     shape: RefCell<Vec<usize>>,
     /// tooltip prefix: "CPU 3", "vCPU 3"
     tip: &'static str,
+    head: gtk::Box,
 }
 
 impl CoreGrid {
@@ -260,11 +271,16 @@ impl CoreGrid {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "graph-card"]).build();
         let head = gtk::Box::builder().spacing(8).build();
         head.append(&super::icons::header("view-grid-symbolic"));
-        head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
+        head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).hexpand(true).build());
         root.append(&head);
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         root.append(&body);
-        CoreGrid { root, rows: RefCell::default(), body, shape: RefCell::default(), tip }
+        CoreGrid { root, rows: RefCell::default(), body, shape: RefCell::default(), tip, head }
+    }
+
+    /// Mark the card as one you can click to open.
+    pub fn clickable(&self, tip: &str) {
+        self.head.append(&super::icons::tap_hint(tip));
     }
 
     /// `groups`: (header text, cpu numbers); `load` and `mhz` per CPU.
