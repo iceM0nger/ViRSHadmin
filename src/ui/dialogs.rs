@@ -1,0 +1,663 @@
+//! Dialogs: new VM, connections, devices, snapshots, delete.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+
+use super::{App, fmt_bytes};
+use crate::backend::{Action, NetInfo, PoolInfo};
+use crate::config::{Conn, ssh_uri};
+use crate::domxml::{self, Disk, NewVm, Nic, OsKind};
+
+/// A dialog with Cancel / <ok> in the header and a preferences page as body.
+fn form(app: &Rc<App>, title: &str, ok: &str, page: &adw::PreferencesPage) -> (adw::Dialog, gtk::Button) {
+    let dialog = adw::Dialog::builder().title(title).content_width(520).build();
+    let header = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
+    let cancel = gtk::Button::with_label("Cancel");
+    let ok_btn = gtk::Button::builder().label(ok).css_classes(["suggested-action"]).build();
+    header.pack_start(&cancel);
+    header.pack_end(&ok_btn);
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&header);
+    tv.set_content(Some(page));
+    dialog.set_child(Some(&tv));
+    {
+        let d = dialog.clone();
+        cancel.connect_clicked(move |_| {
+            d.close();
+        });
+    }
+    dialog.present(Some(&app.window));
+    (dialog, ok_btn)
+}
+
+fn string_combo(title: &str, items: &[String]) -> adw::ComboRow {
+    let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
+    adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&refs)).build()
+}
+
+fn spin(title: &str, min: f64, max: f64, step: f64, value: f64) -> adw::SpinRow {
+    let s = adw::SpinRow::with_range(min, max, step);
+    s.set_title(title);
+    s.set_value(value);
+    s
+}
+
+fn pool_label(p: &PoolInfo) -> String {
+    format!("{} — {} free{}{}", p.name, fmt_bytes(p.available), if p.path.is_empty() { String::new() } else { format!(" · {}", p.path) }, if p.active { "" } else { " (inactive)" })
+}
+
+fn is_local(app: &App) -> bool {
+    let u = app.uri();
+    u.contains(":///") || u.starts_with("test:")
+}
+
+/// Pick an ISO: a file chooser for local hosts, a path entry for remote ones.
+pub fn choose_iso(app: &Rc<App>, local: bool, done: impl Fn(&Rc<App>, String) + 'static) {
+    if local {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Disc images"));
+        for p in ["*.iso", "*.ISO", "*.img"] {
+            filter.add_pattern(p);
+        }
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let fd = gtk::FileDialog::builder().title("Choose an ISO").filters(&filters).modal(true).build();
+        let app = app.clone();
+        fd.open(Some(&app.window.clone()), gio::Cancellable::NONE, move |res| {
+            if let Ok(f) = res {
+                if let Some(p) = f.path() {
+                    done(&app, p.to_string_lossy().into_owned());
+                }
+            }
+        });
+    } else {
+        let page = adw::PreferencesPage::new();
+        let g = adw::PreferencesGroup::builder().description("Path on the remote host").build();
+        let e = adw::EntryRow::builder().title("ISO path").build();
+        g.add(&e);
+        page.add(&g);
+        let (d, ok) = form(app, "Insert ISO", "Insert", &page);
+        let app = app.clone();
+        ok.connect_clicked(move |_| {
+            let p = e.text().trim().to_string();
+            if !p.is_empty() {
+                d.close();
+                done(&app, p);
+            }
+        });
+    }
+}
+
+// ------------------------------------------------------------------ new VM
+
+pub fn new_vm(app: &Rc<App>) {
+    app.run(
+        |b| Ok((b.pools()?, b.networks()?, b.domain_type())),
+        |app, r| match r {
+            Ok((pools, nets, dt)) => new_vm_dialog(app, pools, nets, dt),
+            Err(e) => app.error("Couldn't read storage/networks", &e),
+        },
+    );
+}
+
+fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain_type: String) {
+    let host_cpus = app.host.borrow().as_ref().map(|h| h.cpus).unwrap_or(64) as f64;
+    let host_gib = app.host.borrow().as_ref().map(|h| h.mem_kib as f64 / 1048576.0).unwrap_or(256.0).floor();
+
+    let page = adw::PreferencesPage::new();
+
+    let g_os = adw::PreferencesGroup::new();
+    let name = adw::EntryRow::builder().title("Name").build();
+    let os = string_combo("Operating system", &["Linux".into(), "Windows".into(), "Other".into()]);
+    let iso = adw::EntryRow::builder().title("Install ISO (optional)").build();
+    let browse = gtk::Button::builder().icon_name("document-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Browse…").build();
+    iso.add_suffix(&browse);
+    g_os.add(&name);
+    g_os.add(&os);
+    g_os.add(&iso);
+
+    let g_res = adw::PreferencesGroup::builder().title("Resources").build();
+    let vcpus = spin("vCPUs", 1.0, host_cpus.max(1.0), 1.0, 4.0_f64.min(host_cpus));
+    let mem = spin("Memory (GiB)", 0.5, host_gib.max(1.0), 0.5, 4.0_f64.min(host_gib));
+    mem.set_digits(1);
+    g_res.add(&vcpus);
+    g_res.add(&mem);
+
+    let g_disk = adw::PreferencesGroup::builder().title("Storage").build();
+    let disk = spin("Disk size (GiB, 0 = none)", 0.0, 65536.0, 1.0, 40.0);
+    let pool_names: Vec<String> = pools.iter().map(pool_label).collect();
+    let pool = string_combo("Storage pool", &pool_names);
+    if let Some(i) = pools.iter().position(|p| p.name == "default") {
+        pool.set_selected(i as u32);
+    }
+    g_disk.add(&disk);
+    g_disk.add(&pool);
+    if pools.is_empty() {
+        disk.set_value(0.0);
+        disk.set_sensitive(false);
+        pool.set_subtitle("No storage pools — create one with virsh pool-define-as or virt-manager");
+    }
+
+    let g_net = adw::PreferencesGroup::builder().title("Network").build();
+    let mut net_items: Vec<String> = nets.iter().map(|n| format!("Virtual network “{}”{}", n.name, if n.active { "" } else { " (inactive)" })).collect();
+    net_items.push("Host bridge…".into());
+    net_items.push("No network".into());
+    let net = string_combo("Connect to", &net_items);
+    if let Some(i) = nets.iter().position(|n| n.name == "default") {
+        net.set_selected(i as u32);
+    }
+    let bridge = adw::EntryRow::builder().title("Bridge name (e.g. br0)").visible(false).build();
+    g_net.add(&net);
+    g_net.add(&bridge);
+    {
+        let bridge = bridge.clone();
+        let n = nets.len() as u32;
+        net.connect_selected_notify(move |c| bridge.set_visible(c.selected() == n));
+    }
+
+    let g_fw = adw::PreferencesGroup::builder().title("Firmware").build();
+    let uefi = adw::SwitchRow::builder().title("UEFI").subtitle("Needed for Windows 11 and Secure Boot").active(true).build();
+    let tpm = adw::SwitchRow::builder().title("TPM 2.0").subtitle("Emulated with swtpm").build();
+    let start = adw::SwitchRow::builder().title("Start after creating").active(true).build();
+    g_fw.add(&uefi);
+    g_fw.add(&tpm);
+    g_fw.add(&start);
+
+    for g in [&g_os, &g_res, &g_disk, &g_net, &g_fw] {
+        page.add(g);
+    }
+
+    {
+        let (mem, disk, tpm) = (mem.clone(), disk.clone(), tpm.clone());
+        os.connect_selected_notify(move |c| {
+            let win = c.selected() == 1;
+            tpm.set_active(win);
+            if win {
+                mem.set_value(mem.value().max(8.0_f64.min(host_gib)));
+                if disk.value() > 0.0 {
+                    disk.set_value(disk.value().max(80.0));
+                }
+            }
+        });
+    }
+    {
+        let app2 = app.clone();
+        let iso = iso.clone();
+        let local = is_local(app);
+        browse.connect_clicked(move |_| {
+            let iso = iso.clone();
+            choose_iso(&app2, local, move |_, p| iso.set_text(&p));
+        });
+    }
+
+    let (dialog, ok) = form(app, "New virtual machine", "Create", &page);
+    let app = app.clone();
+    ok.connect_clicked(move |ok| {
+        let n = name.text().trim().to_string();
+        if n.is_empty() || n.contains('/') || n.contains(char::is_whitespace) {
+            name.add_css_class("error");
+            app.toast("Give the VM a name without spaces or slashes");
+            return;
+        }
+        let os_kind = match os.selected() {
+            0 => OsKind::Linux,
+            1 => OsKind::Windows,
+            _ => OsKind::Other,
+        };
+        let sel = net.selected() as usize;
+        let nic = if sel < nets.len() {
+            Some(Nic { kind: "network".into(), source: nets[sel].name.clone(), ..Default::default() })
+        } else if sel == nets.len() {
+            let br = bridge.text().trim().to_string();
+            if br.is_empty() {
+                app.toast("Enter the bridge name");
+                return;
+            }
+            Some(Nic { kind: "bridge".into(), source: br, ..Default::default() })
+        } else {
+            None
+        };
+        let gib = disk.value() as u64;
+        let pool_name = pools.get(pool.selected() as usize).map(|p| p.name.clone());
+        if gib > 0 && pool_name.is_none() {
+            app.toast("Pick a storage pool");
+            return;
+        }
+        let iso_path = iso.text().trim().to_string();
+        let spec = NewVm {
+            name: n.clone(),
+            os: os_kind,
+            memory_mib: (mem.value() * 1024.0) as u64,
+            vcpus: vcpus.value() as u32,
+            uefi: uefi.is_active(),
+            tpm: tpm.is_active(),
+            disk_path: None,
+            disk_format: "qcow2".into(),
+            iso: if iso_path.is_empty() { None } else { Some(iso_path) },
+            nic,
+            domain_type: domain_type.clone(),
+        };
+        let start_now = start.is_active();
+        ok.set_sensitive(false);
+        let dialog = dialog.clone();
+        let ok = ok.clone();
+        app.run(
+            move |b| {
+                let mut spec = spec;
+                let mut vol = None;
+                if gib > 0 {
+                    let p = b.create_volume(pool_name.as_deref().unwrap(), &format!("{}.qcow2", spec.name), gib, "qcow2")?;
+                    spec.disk_path = Some(p.clone());
+                    vol = Some(p);
+                }
+                let xml = domxml::new_vm_xml(&spec);
+                if let Err(e) = b.define("", &xml) {
+                    if let Some(p) = vol {
+                        if let Ok(v) = b.conn.lookup_storage_vol_by_path(&p) {
+                            let _ = v.delete(0);
+                        }
+                    }
+                    return Err(e);
+                }
+                if start_now {
+                    b.action(&spec.name, Action::Start)?;
+                }
+                Ok(spec.name)
+            },
+            move |app, r| {
+                ok.set_sensitive(true);
+                match r {
+                    Ok(name) => {
+                        dialog.close();
+                        app.toast(&format!("Created {name}"));
+                        app.select_after_refresh(name);
+                    }
+                    Err(e) => app.error("Creating VM failed", &e),
+                }
+            },
+        );
+    });
+}
+
+// ------------------------------------------------------------------ connections
+
+pub fn add_connection(app: &Rc<App>) {
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::new();
+    let kind = string_combo(
+        "Type",
+        &["Remote host over SSH".into(), "This computer (system)".into(), "This computer (user session)".into(), "Custom URI".into()],
+    );
+    let label = adw::EntryRow::builder().title("Display name").build();
+    let host = adw::EntryRow::builder().title("Host (name or IP)").build();
+    let user = adw::EntryRow::builder().title("SSH user (empty = current)").build();
+    let uri = adw::EntryRow::builder().title("URI, e.g. qemu+tcp://host/system").visible(false).build();
+    for r in [kind.upcast_ref::<gtk::Widget>(), label.upcast_ref(), host.upcast_ref(), user.upcast_ref(), uri.upcast_ref()] {
+        g.add(r);
+    }
+    g.set_description(Some("SSH connections use your SSH keys (ssh-agent); password prompts aren't supported."));
+    page.add(&g);
+    {
+        let (host, user, uri) = (host.clone(), user.clone(), uri.clone());
+        kind.connect_selected_notify(move |k| {
+            let s = k.selected();
+            host.set_visible(s == 0);
+            user.set_visible(s == 0);
+            uri.set_visible(s == 3);
+        });
+    }
+    let (d, ok) = form(app, "Add connection", "Add", &page);
+    let app = app.clone();
+    ok.connect_clicked(move |_| {
+        let u = match kind.selected() {
+            0 => {
+                if host.text().trim().is_empty() {
+                    app.toast("Enter a host");
+                    return;
+                }
+                ssh_uri(&user.text(), &host.text(), false)
+            }
+            1 => "qemu:///system".into(),
+            2 => "qemu:///session".into(),
+            _ => uri.text().trim().to_string(),
+        };
+        if u.is_empty() {
+            return;
+        }
+        let name = if label.text().trim().is_empty() {
+            if kind.selected() == 0 { host.text().trim().to_string() } else { u.clone() }
+        } else {
+            label.text().trim().to_string()
+        };
+        let idx = {
+            let mut cfg = app.config.borrow_mut();
+            cfg.connections.push(Conn { name, uri: u });
+            cfg.save();
+            cfg.connections.len() - 1
+        };
+        app.reload_conn_model();
+        app.conn_drop.set_selected(idx as u32);
+        d.close();
+    });
+}
+
+// ------------------------------------------------------------------ delete / snapshots
+
+pub fn delete_vm(app: &Rc<App>, name: &str) {
+    let d = adw::AlertDialog::new(
+        Some(&format!("Delete {name}?")),
+        Some("The VM definition, its snapshots and UEFI variables are removed. A running VM is forced off first."),
+    );
+    let storage = gtk::CheckButton::with_label("Also delete its disk images (only images inside storage pools)");
+    d.set_extra_child(Some(&storage));
+    d.add_response("cancel", "Cancel");
+    d.add_response("delete", "Delete");
+    d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    d.set_default_response(Some("cancel"));
+    d.set_close_response("cancel");
+    let app2 = app.clone();
+    let name = name.to_string();
+    d.connect_response(None, move |_, resp| {
+        if resp != "delete" {
+            return;
+        }
+        let (n, with) = (name.clone(), storage.is_active());
+        app2.run(
+            move |b| b.delete_vm(&n, with),
+            |app, r| match r {
+                Ok(removed) => {
+                    app.toast(&if removed.is_empty() { "VM deleted".to_string() } else { format!("VM deleted; removed {}", removed.join(", ")) });
+                    app.select(None);
+                    app.refresh();
+                }
+                Err(e) => app.error("Delete failed", &e),
+            },
+        );
+    });
+    d.present(Some(&app.window));
+}
+
+pub fn take_snapshot(app: &Rc<App>, vm: &str) {
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::builder()
+        .description("Running VMs include their memory. Note: QEMU can't take internal snapshots of UEFI VMs with pflash NVRAM — use a BIOS VM or external tools for those.")
+        .build();
+    let stamp = glib::DateTime::now_local().and_then(|d| d.format("snap-%Y%m%d-%H%M")).map(|s| s.to_string()).unwrap_or_else(|_| "snap".into());
+    let name = adw::EntryRow::builder().title("Name").text(stamp).build();
+    let desc = adw::EntryRow::builder().title("Description (optional)").build();
+    g.add(&name);
+    g.add(&desc);
+    page.add(&g);
+    let (d, ok) = form(app, "Take snapshot", "Take", &page);
+    let app = app.clone();
+    let vm = vm.to_string();
+    ok.connect_clicked(move |ok| {
+        let (vm, n, ds) = (vm.clone(), name.text().trim().to_string(), desc.text().trim().to_string());
+        if n.is_empty() {
+            return;
+        }
+        ok.set_sensitive(false);
+        let (d, ok) = (d.clone(), ok.clone());
+        app.run(
+            move |b| b.snapshot_create(&vm, &n, &ds),
+            move |app, r| {
+                ok.set_sensitive(true);
+                match r {
+                    Ok(()) => {
+                        d.close();
+                        app.toast("Snapshot taken");
+                        app.vm.load(app);
+                    }
+                    Err(e) => app.error("Snapshot failed", &e),
+                }
+            },
+        );
+    });
+}
+
+pub fn confirm_snapshot(app: &Rc<App>, snap: &str, revert: bool) {
+    let (heading, body, label) = if revert {
+        (format!("Revert to “{snap}”?"), "The VM's current state is lost unless you snapshot it first.", "Revert")
+    } else {
+        (format!("Delete snapshot “{snap}”?"), "This can't be undone.", "Delete")
+    };
+    let d = adw::AlertDialog::new(Some(&heading), Some(body));
+    d.add_response("cancel", "Cancel");
+    d.add_response("go", label);
+    d.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+    d.set_close_response("cancel");
+    let app2 = app.clone();
+    let snap = snap.to_string();
+    d.connect_response(None, move |_, resp| {
+        if resp != "go" {
+            return;
+        }
+        let (vm, s) = (app2.vm.name(), snap.clone());
+        app2.run(
+            move |b| if revert { b.snapshot_revert(&vm, &s) } else { b.snapshot_delete(&vm, &s) },
+            move |app, r| match r {
+                Ok(()) => {
+                    app.toast(if revert { "Reverted" } else { "Snapshot deleted" });
+                    app.vm.load(app);
+                    app.refresh();
+                }
+                Err(e) => app.error("Snapshot", &e),
+            },
+        );
+    });
+    d.present(Some(&app.window));
+}
+
+// ------------------------------------------------------------------ devices
+
+pub fn add_disk(app: &Rc<App>) {
+    app.run(|b| b.pools(), |app, r| match r {
+        Ok(pools) => add_disk_dialog(app, pools),
+        Err(e) => app.error("Couldn't list storage pools", &e),
+    });
+}
+
+fn add_disk_dialog(app: &Rc<App>, pools: Vec<PoolInfo>) {
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::new();
+    let kind = string_combo("Add", &["New disk image".into(), "Existing image or block device".into(), "CD/DVD drive".into()]);
+    let size = spin("Size (GiB)", 1.0, 65536.0, 1.0, 40.0);
+    let pool = string_combo("Storage pool", &pools.iter().map(pool_label).collect::<Vec<_>>());
+    if let Some(i) = pools.iter().position(|p| p.name == "default") {
+        pool.set_selected(i as u32);
+    }
+    let path = adw::EntryRow::builder().title("Path (e.g. /dev/nvme1n1 or /data/disk.qcow2)").visible(false).build();
+    let browse = gtk::Button::builder().icon_name("document-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).build();
+    path.add_suffix(&browse);
+    let buses = ["virtio", "sata", "scsi", "usb"];
+    let bus = string_combo("Bus", &["VirtIO (fastest, Linux / Windows with drivers)".into(), "SATA (works everywhere)".into(), "SCSI".into(), "USB".into()]);
+    for r in [kind.upcast_ref::<gtk::Widget>(), size.upcast_ref(), pool.upcast_ref(), path.upcast_ref(), bus.upcast_ref()] {
+        g.add(r);
+    }
+    page.add(&g);
+    {
+        let (size, pool, path, bus) = (size.clone(), pool.clone(), path.clone(), bus.clone());
+        kind.connect_selected_notify(move |k| {
+            let s = k.selected();
+            size.set_visible(s == 0);
+            pool.set_visible(s == 0);
+            path.set_visible(s != 0);
+            path.set_title(if s == 2 { "ISO path (optional)" } else { "Path (e.g. /dev/nvme1n1 or /data/disk.qcow2)" });
+            if s == 2 {
+                bus.set_selected(1);
+            }
+        });
+    }
+    {
+        let app2 = app.clone();
+        let path = path.clone();
+        let local = is_local(app);
+        browse.connect_clicked(move |_| {
+            let path = path.clone();
+            if local {
+                let fd = gtk::FileDialog::builder().title("Choose image").modal(true).build();
+                fd.open(Some(&app2.window.clone()), gio::Cancellable::NONE, move |res| {
+                    if let Ok(Some(p)) = res.map(|f| f.path()) {
+                        path.set_text(&p.to_string_lossy());
+                    }
+                });
+            } else {
+                app2.toast("Type the path on the remote host");
+            }
+        });
+    }
+    let (d, ok) = form(app, "Add storage", "Add", &page);
+    let app = app.clone();
+    ok.connect_clicked(move |_| {
+        let Some(cfg) = app.vm.cfg_snapshot() else { return };
+        let bus_name = buses[bus.selected() as usize].to_string();
+        let target = domxml::next_target(&cfg, &bus_name);
+        match kind.selected() {
+            0 => {
+                let Some(p) = pools.get(pool.selected() as usize).map(|p| p.name.clone()) else {
+                    app.toast("Pick a storage pool");
+                    return;
+                };
+                let gib = size.value() as u64;
+                let vol = format!("{}-{}.qcow2", cfg.name, target);
+                let d = d.clone();
+                app.run(
+                    move |b| b.create_volume(&p, &vol, gib, "qcow2"),
+                    move |app, r| match r {
+                        Ok(path) => {
+                            d.close();
+                            let disk = Disk { device: "disk".into(), source: path, target, bus: bus_name, format: "qcow2".into(), ..Default::default() };
+                            app.vm.edit(app, "Disk added", move |root| domxml::add_disk(root, &disk));
+                        }
+                        Err(e) => app.error("Creating image failed", &e),
+                    },
+                );
+            }
+            k => {
+                let src = path.text().trim().to_string();
+                if k == 1 && src.is_empty() {
+                    app.toast("Enter a path");
+                    return;
+                }
+                let cd = k == 2;
+                let format = if cd || src.starts_with("/dev/") || !src.ends_with(".qcow2") { "raw" } else { "qcow2" };
+                let disk = Disk {
+                    device: if cd { "cdrom" } else { "disk" }.into(),
+                    source: src,
+                    target,
+                    bus: bus_name,
+                    format: format.into(),
+                    readonly: cd,
+                    ..Default::default()
+                };
+                d.close();
+                app.vm.edit(&app, if cd { "CD/DVD drive added" } else { "Disk added" }, move |root| domxml::add_disk(root, &disk));
+            }
+        }
+    });
+}
+
+pub fn add_nic(app: &Rc<App>) {
+    app.run(|b| b.networks(), |app, r| match r {
+        Ok(nets) => add_nic_dialog(app, nets),
+        Err(e) => app.error("Couldn't list networks", &e),
+    });
+}
+
+fn add_nic_dialog(app: &Rc<App>, nets: Vec<NetInfo>) {
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::new();
+    let mut items: Vec<String> = nets.iter().map(|n| if n.bridge.is_empty() { format!("Virtual network “{}”", n.name) } else { format!("Virtual network “{}” ({})", n.name, n.bridge) }).collect();
+    items.push("Host bridge…".into());
+    items.push("User-mode (no setup, NAT)".into());
+    let src = string_combo("Connect to", &items);
+    let bridge = adw::EntryRow::builder().title("Bridge name (e.g. br0)").visible(nets.is_empty()).build();
+    let models = ["virtio", "e1000e", "rtl8139"];
+    let model = string_combo("Model", &["VirtIO (fastest)".into(), "Intel e1000e (Windows without drivers)".into(), "Realtek rtl8139 (old guests)".into()]);
+    g.add(&src);
+    g.add(&bridge);
+    g.add(&model);
+    page.add(&g);
+    {
+        let bridge = bridge.clone();
+        let n = nets.len() as u32;
+        src.connect_selected_notify(move |c| bridge.set_visible(c.selected() == n));
+    }
+    let (d, ok) = form(app, "Add network interface", "Add", &page);
+    let app = app.clone();
+    ok.connect_clicked(move |_| {
+        let s = src.selected() as usize;
+        let nic = if s < nets.len() {
+            Nic { kind: "network".into(), source: nets[s].name.clone(), ..Default::default() }
+        } else if s == nets.len() {
+            let br = bridge.text().trim().to_string();
+            if br.is_empty() {
+                app.toast("Enter the bridge name");
+                return;
+            }
+            Nic { kind: "bridge".into(), source: br, ..Default::default() }
+        } else {
+            Nic { kind: "user".into(), ..Default::default() }
+        };
+        let nic = Nic { model: models[model.selected() as usize].into(), ..nic };
+        d.close();
+        app.vm.edit(&app, "Network interface added", move |root| domxml::add_nic(root, &nic));
+    });
+}
+
+pub fn add_pci(app: &Rc<App>) {
+    app.run(|b| b.pci_devices(), |app, r| match r {
+        Ok(devs) => add_pci_dialog(app, devs),
+        Err(e) => app.error("Couldn't list host PCI devices", &e),
+    });
+}
+
+fn add_pci_dialog(app: &Rc<App>, devs: Vec<crate::backend::PciDev>) {
+    let dialog = adw::Dialog::builder().title("Pass through PCI device").content_width(620).content_height(560).build();
+    let search = gtk::SearchEntry::builder().placeholder_text("Filter (e.g. NVIDIA, NVMe, USB)").hexpand(true).build();
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+    let rows: Rc<RefCell<Vec<(adw::ActionRow, String)>>> = Rc::default();
+    for dev in &devs {
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&dev.description).as_str())
+            .subtitle(format!("{} · IOMMU group {}", dev.address, if dev.iommu_group.is_empty() { "?" } else { &dev.iommu_group }))
+            .activatable(true)
+            .build();
+        let add = gtk::Button::builder().label("Add").valign(gtk::Align::Center).css_classes(["flat"]).build();
+        row.add_suffix(&add);
+        row.set_activatable_widget(Some(&add));
+        let addr = dev.address.clone();
+        let app2 = app.clone();
+        let d = dialog.clone();
+        add.connect_clicked(move |_| {
+            d.close();
+            let addr = addr.clone();
+            app2.vm.edit(&app2, "Device added — make sure its whole IOMMU group goes with it", move |root| domxml::add_pci_hostdev(root, &addr));
+        });
+        list.append(&row);
+        rows.borrow_mut().push((row, format!("{} {}", dev.description, dev.address).to_lowercase()));
+    }
+    {
+        let rows = rows.clone();
+        search.connect_search_changed(move |s| {
+            let q = s.text().to_lowercase();
+            for (r, hay) in rows.borrow().iter() {
+                r.set_visible(q.is_empty() || hay.contains(&q));
+            }
+        });
+    }
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_start(12).margin_end(12).margin_top(6).margin_bottom(12).build();
+    content.append(&search);
+    if devs.is_empty() {
+        content.append(&adw::StatusPage::builder().title("No PCI devices found").icon_name("dialog-information-symbolic").build());
+    }
+    content.append(&gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build());
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&adw::HeaderBar::new());
+    tv.set_content(Some(&content));
+    dialog.set_child(Some(&tv));
+    dialog.present(Some(&app.window));
+}

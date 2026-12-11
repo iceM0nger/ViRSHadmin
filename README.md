@@ -1,0 +1,38 @@
+# ViRSH
+
+![version](https://img.shields.io/badge/version-0.0.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+
+A libvirt VM manager in GTK4 + libadwaita, made so you never have to touch domain XML.
+(It's still there in the **XML** tab, for when you want it.)
+
+## Features
+- Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI
+- VM list with live state, CPU % and memory, refreshed every 2 s
+- Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
+- **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
+- **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **PCI passthrough** picker with IOMMU groups
+- **Snapshots**: take, revert, delete
+- New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
+- Delete a VM, optionally with its disk images
+- Light / dark / follow-system theme (☰ → Theme), saved between runs
+- Edits only change the XML elements they touch, so anything custom in your XML stays as it was
+
+Shortcuts: `Ctrl+N` new VM · `F5` refresh · `Alt+1…5` tabs
+
+## Build (Arch)
+```bash
+sudo pacman -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer
+cargo build --release
+./target/release/virsh-gui
+```
+Your user needs to be in the `libvirt` group for `qemu:///system`.
+
+Try it without real VMs: `VIRSH_GUI_URI=test:///default cargo run`
+
+Settings: `~/.config/virsh-gui/connections.json`
+
+## Tests
+`cargo test`: XML round-trip tests plus a full create → edit → snapshot → rename → delete run against libvirt's built-in test driver.
+
+## License
+MIT, see [LICENSE](LICENSE). Changes are listed in [CHANGELOG.md](CHANGELOG.md).

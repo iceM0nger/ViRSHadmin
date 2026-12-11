@@ -1,0 +1,493 @@
+//! Thin, blocking wrapper over libvirt. Every call here runs on a worker
+//! thread (see `ui::spawn`), never on the GTK main loop.
+
+use anyhow::{Context, Result, anyhow, bail};
+use virt::connect::Connect;
+use virt::domain::{Domain, DomainState};
+use virt::enumutil::Enum;
+use virt::storage_vol::StorageVol;
+use virt::sys;
+
+use crate::domxml;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmState {
+    Running,
+    Paused,
+    Off,
+    Crashed,
+    Suspended,
+    ShuttingDown,
+    Other,
+}
+
+impl VmState {
+    pub fn label(self) -> &'static str {
+        match self {
+            VmState::Running => "Running",
+            VmState::Paused => "Paused",
+            VmState::Off => "Shut off",
+            VmState::Crashed => "Crashed",
+            VmState::Suspended => "Suspended",
+            VmState::ShuttingDown => "Shutting down",
+            VmState::Other => "Unknown",
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            VmState::Running => "state-running",
+            VmState::Paused | VmState::Suspended | VmState::ShuttingDown => "state-paused",
+            VmState::Crashed => "state-crashed",
+            _ => "state-off",
+        }
+    }
+    pub fn is_active(self) -> bool {
+        !matches!(self, VmState::Off | VmState::Crashed)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct VmSummary {
+    pub name: String,
+    pub title: String,
+    pub state: VmState,
+    pub vcpus: u32,
+    pub mem_kib: u64,
+    pub max_mem_kib: u64,
+    pub cpu_time_ns: u64,
+    pub autostart: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HostInfo {
+    pub hostname: String,
+    pub uri: String,
+    pub cpu_model: String,
+    pub cpus: u32,
+    pub mem_kib: u64,
+    pub free_kib: u64,
+    pub driver: String,
+    pub lib_version: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PoolInfo {
+    pub name: String,
+    pub active: bool,
+    pub path: String,
+    pub available: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct NetInfo {
+    pub name: String,
+    pub active: bool,
+    pub bridge: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct SnapInfo {
+    pub name: String,
+    pub description: String,
+    pub created: i64,
+    pub state: String,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PciDev {
+    pub address: String,
+    pub description: String,
+    pub iommu_group: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Action {
+    Start,
+    Shutdown,
+    Reboot,
+    ForceOff,
+    Reset,
+    Pause,
+    Resume,
+}
+
+pub struct Backend {
+    pub conn: Connect,
+    pub uri: String,
+}
+
+fn e(err: virt::error::Error) -> anyhow::Error {
+    anyhow!("{}", err.message())
+}
+
+fn version_str(v: u32) -> String {
+    format!("{}.{}.{}", v / 1_000_000, (v / 1000) % 1000, v % 1000)
+}
+
+impl Backend {
+    pub fn open(uri: &str) -> Result<Self> {
+        let conn = Connect::open(Some(uri)).map_err(e).with_context(|| format!("connecting to {uri}"))?;
+        // keep remote (ssh/tcp) connections from silently dying
+        let _ = conn.set_keep_alive(5, 3);
+        Ok(Backend { conn, uri: uri.to_string() })
+    }
+
+    /// Domain type to use for new VMs ("kvm" for QEMU, "test" for the test driver...).
+    pub fn domain_type(&self) -> String {
+        match self.conn.driver_type().unwrap_or_default().to_lowercase().as_str() {
+            "qemu" => "kvm".into(),
+            other => other.to_string(),
+        }
+    }
+
+    pub fn host(&self) -> Result<HostInfo> {
+        let ni = self.conn.node_info().map_err(e)?;
+        Ok(HostInfo {
+            hostname: self.conn.hostname().unwrap_or_default(),
+            uri: self.uri.clone(),
+            cpu_model: ni.model,
+            cpus: ni.cpus,
+            mem_kib: ni.memory,
+            free_kib: self.conn.free_memory().unwrap_or(0) / 1024,
+            driver: self.conn.driver_type().unwrap_or_default(),
+            lib_version: self.conn.lib_version().map(version_str).unwrap_or_default(),
+        })
+    }
+
+    pub fn list_vms(&self) -> Result<Vec<VmSummary>> {
+        let mut out = Vec::new();
+        for d in self.conn.list_all_domains(0).map_err(e)? {
+            let info = d.info().map_err(e)?;
+            let state = match d.state().map(|s| s.0).unwrap_or(info.state) {
+                Enum::Known(DomainState::Running) | Enum::Known(DomainState::Blocked) => VmState::Running,
+                Enum::Known(DomainState::Paused) => VmState::Paused,
+                Enum::Known(DomainState::Shutoff) => VmState::Off,
+                Enum::Known(DomainState::Shutdown) => VmState::ShuttingDown,
+                Enum::Known(DomainState::Crashed) => VmState::Crashed,
+                Enum::Known(DomainState::PMSuspended) => VmState::Suspended,
+                _ => VmState::Other,
+            };
+            out.push(VmSummary {
+                name: d.name().map_err(e)?,
+                title: d.metadata(sys::VIR_DOMAIN_METADATA_TITLE as i32, None, 0).unwrap_or_default(),
+                state,
+                vcpus: info.nr_virt_cpu,
+                mem_kib: info.memory,
+                max_mem_kib: info.max_mem,
+                cpu_time_ns: info.cpu_time,
+                autostart: d.autostart().unwrap_or(false),
+            });
+        }
+        out.sort_by_key(|v| v.name.to_lowercase());
+        Ok(out)
+    }
+
+    fn dom(&self, name: &str) -> Result<Domain> {
+        self.conn.lookup_domain_by_name(name).map_err(e)
+    }
+
+    pub fn action(&self, name: &str, a: Action) -> Result<()> {
+        let d = self.dom(name)?;
+        match a {
+            Action::Start => d.create().map_err(e),
+            Action::Shutdown => d.shutdown().map_err(e),
+            Action::Reboot => d.reboot(0).map_err(e),
+            Action::ForceOff => d.destroy().map_err(e),
+            Action::Reset => d.reset().map(|_| ()).map_err(e),
+            Action::Pause => d.suspend().map(|_| ()).map_err(e),
+            Action::Resume => d.resume().map(|_| ()).map_err(e),
+        }
+    }
+
+    /// Persistent (inactive) config — what edits are made against.
+    pub fn xml(&self, name: &str) -> Result<String> {
+        self.dom(name)?
+            .xml_desc(sys::VIR_DOMAIN_XML_INACTIVE | sys::VIR_DOMAIN_XML_SECURE)
+            .map_err(e)
+    }
+
+    /// Define new config. If the name changed, libvirt's rename is used first.
+    pub fn define(&self, old_name: &str, xml: &str) -> Result<()> {
+        let root = domxml::parse(xml)?;
+        let new_name = domxml::read(&root).name;
+        if !old_name.is_empty() && new_name != old_name {
+            let d = self.dom(old_name)?;
+            if d.is_active().unwrap_or(false) {
+                bail!("Shut the VM down before renaming it");
+            }
+            d.rename(&new_name, 0).map_err(e)?;
+        }
+        self.conn.define_domain_xml(xml).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn set_autostart(&self, name: &str, on: bool) -> Result<()> {
+        self.dom(name)?.set_autostart(on).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn delete_vm(&self, name: &str, with_storage: bool) -> Result<Vec<String>> {
+        let d = self.dom(name)?;
+        let cfg = domxml::read(&domxml::parse(&self.xml(name)?)?);
+        if d.is_active().unwrap_or(false) {
+            let _ = d.destroy();
+        }
+        let mut removed = Vec::new();
+        if with_storage {
+            for disk in cfg.disks.iter().filter(|x| x.device == "disk" && !x.source.is_empty()) {
+                match self.conn.lookup_storage_vol_by_path(&disk.source) {
+                    Ok(vol) => {
+                        vol.delete(0).map_err(e).with_context(|| format!("deleting {}", disk.source))?;
+                        removed.push(disk.source.clone());
+                    }
+                    Err(_) => removed.push(format!("{} (not in a storage pool, left alone)", disk.source)),
+                }
+            }
+        }
+        let flags = sys::VIR_DOMAIN_UNDEFINE_MANAGED_SAVE
+            | sys::VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
+            | sys::VIR_DOMAIN_UNDEFINE_NVRAM
+            | sys::VIR_DOMAIN_UNDEFINE_CHECKPOINTS_METADATA;
+        if d.undefine_flags(flags).is_err() {
+            d.undefine().map_err(e)?;
+        }
+        Ok(removed)
+    }
+
+    /// Swap CD media in the saved config and, if the VM is running, live too.
+    pub fn change_media(&self, name: &str, target: &str, path: &str) -> Result<bool> {
+        let mut root = domxml::parse(&self.xml(name)?)?;
+        domxml::set_cdrom_media(&mut root, target, path)?;
+        self.conn.define_domain_xml(&domxml::to_string(&root)).map_err(e)?;
+        let d = self.dom(name)?;
+        if !d.is_active().unwrap_or(false) {
+            return Ok(false);
+        }
+        let mut live = domxml::parse(&d.xml_desc(0).map_err(e)?)?;
+        domxml::set_cdrom_media(&mut live, target, path)?;
+        let disk = domxml::disk_element_xml(&live, target).ok_or_else(|| anyhow!("no drive {target}"))?;
+        d.update_device_flags(&disk, sys::VIR_DOMAIN_AFFECT_LIVE)
+            .map_err(e)
+            .context("saved for next boot, but swapping the disc live failed")?;
+        Ok(true)
+    }
+
+    /// Guest IPs: DHCP leases first, then the guest agent.
+    pub fn ips(&self, name: &str) -> Vec<String> {
+        let Ok(d) = self.dom(name) else { return vec![] };
+        if !d.is_active().unwrap_or(false) {
+            return vec![];
+        }
+        for src in [sys::VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_LEASE, sys::VIR_DOMAIN_INTERFACE_ADDRESSES_SRC_AGENT] {
+            if let Ok(ifs) = d.interface_addresses(src, 0) {
+                let v: Vec<String> = ifs
+                    .iter()
+                    .filter(|i| i.name != "lo")
+                    .flat_map(|i| i.addrs.iter().map(|a| format!("{}/{}", a.addr, a.prefix)))
+                    .filter(|a| !a.starts_with("127.") && !a.starts_with("::1") && !a.starts_with("fe80"))
+                    .collect();
+                if !v.is_empty() {
+                    return v;
+                }
+            }
+        }
+        vec![]
+    }
+
+    // ---------------------------------------------------------- snapshots
+
+    pub fn snapshots(&self, name: &str) -> Result<Vec<SnapInfo>> {
+        let d = self.dom(name)?;
+        let mut out = Vec::new();
+        for s in d.list_all_snapshots(0).map_err(e)? {
+            let xml = s.xml_desc(0).map_err(e)?;
+            let root = domxml::parse(&xml)?;
+            let get = |k: &str| root.get_child(k).and_then(|c| c.get_text()).map(|t| t.trim().to_string()).unwrap_or_default();
+            out.push(SnapInfo {
+                name: s.name().map_err(e)?,
+                description: get("description"),
+                created: get("creationTime").parse().unwrap_or(0),
+                state: get("state"),
+                current: s.is_current(0).unwrap_or(false),
+            });
+        }
+        out.sort_by_key(|s| s.created);
+        Ok(out)
+    }
+
+    pub fn snapshot_create(&self, name: &str, snap: &str, desc: &str) -> Result<()> {
+        let xml = format!(
+            "<domainsnapshot><name>{}</name><description>{}</description></domainsnapshot>",
+            domxml::esc(snap),
+            domxml::esc(desc)
+        );
+        self.dom(name)?.create_snapshot_xml(&xml, sys::VIR_DOMAIN_SNAPSHOT_CREATE_ATOMIC)
+            .map_err(e)?;
+        Ok(())
+    }
+
+    pub fn snapshot_revert(&self, name: &str, snap: &str) -> Result<()> {
+        let d = self.dom(name)?;
+        let s = Domain::lookup_snapshot_by_name(&d, snap, 0).map_err(e)?;
+        s.revert(0).map_err(e)?;
+        Ok(())
+    }
+
+    pub fn snapshot_delete(&self, name: &str, snap: &str) -> Result<()> {
+        let d = self.dom(name)?;
+        let s = Domain::lookup_snapshot_by_name(&d, snap, 0).map_err(e)?;
+        s.delete(0).map_err(e)?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- storage / network
+
+    pub fn pools(&self) -> Result<Vec<PoolInfo>> {
+        let mut out = Vec::new();
+        for p in self.conn.list_all_storage_pools(0).map_err(e)? {
+            let info = p.info().map_err(e)?;
+            let path = p
+                .xml_desc(0)
+                .ok()
+                .and_then(|x| domxml::parse(&x).ok())
+                .and_then(|r| r.get_child("target").and_then(|t| t.get_child("path")).and_then(|p| p.get_text()).map(|t| t.trim().to_string()))
+                .unwrap_or_default();
+            out.push(PoolInfo {
+                name: p.name().map_err(e)?,
+                active: p.is_active().unwrap_or(false),
+                path,
+                available: info.available,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub fn networks(&self) -> Result<Vec<NetInfo>> {
+        let mut out = Vec::new();
+        for n in self.conn.list_all_networks(0).map_err(e)? {
+            out.push(NetInfo {
+                name: n.name().map_err(e)?,
+                active: n.is_active().unwrap_or(false),
+                bridge: n.bridge_name().unwrap_or_default(),
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    /// Create a volume, return its path.
+    pub fn create_volume(&self, pool: &str, name: &str, gib: u64, format: &str) -> Result<String> {
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(e)?;
+        if !p.is_active().unwrap_or(false) {
+            p.create(0).map_err(e)?;
+        }
+        let xml = format!(
+            "<volume><name>{}</name><capacity unit='GiB'>{gib}</capacity><allocation>0</allocation><target><format type='{}'/></target></volume>",
+            domxml::esc(name),
+            domxml::esc(format)
+        );
+        let v = StorageVol::create_xml(&p, &xml, 0).map_err(e)?;
+        v.path().map_err(e)
+    }
+
+    /// PCI devices on the host, for passthrough.
+    pub fn pci_devices(&self) -> Result<Vec<PciDev>> {
+        let mut out = Vec::new();
+        for d in self.conn.list_all_node_devices(sys::VIR_CONNECT_LIST_NODE_DEVICES_CAP_PCI_DEV).map_err(e)? {
+            let Ok(xml) = d.xml_desc(0) else { continue };
+            let Ok(root) = domxml::parse(&xml) else { continue };
+            let Some(cap) = root.get_child("capability") else { continue };
+            let num = |k: &str| {
+                cap.get_child(k)
+                    .and_then(|c| c.get_text())
+                    .and_then(|t| t.trim().parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            let txt = |k: &str| cap.get_child(k).and_then(|c| c.get_text()).map(|t| t.trim().to_string()).unwrap_or_default();
+            let address = format!("{:04x}:{:02x}:{:02x}.{:x}", num("domain"), num("bus"), num("slot"), num("function"));
+            let iommu_group = cap
+                .get_child("iommuGroup")
+                .and_then(|g| g.attributes.get("number").cloned())
+                .unwrap_or_default();
+            out.push(PciDev { address, description: format!("{} {}", txt("vendor"), txt("product")).trim().to_string(), iommu_group });
+        }
+        out.sort_by(|a, b| a.address.cmp(&b.address));
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Runs against libvirt's built-in test driver (no daemon, no KVM needed).
+    use super::*;
+    use crate::domxml::{NewVm, Nic, OsKind};
+
+    #[test]
+    fn full_flow_on_test_driver() {
+        let b = Backend::open("test:///default").unwrap();
+        let vms = b.list_vms().unwrap();
+        assert_eq!(vms[0].name, "test");
+        assert_eq!(vms[0].state, VmState::Running);
+
+        // hardware edit through the same path the Hardware tab uses
+        let mut root = domxml::parse(&b.xml("test").unwrap()).unwrap();
+        let mut c = domxml::read(&root);
+        c.vcpus = 4;
+        c.memory_mib = 2048;
+        c.title = "Test box".into();
+        domxml::apply(&mut root, &c).unwrap();
+        b.define("test", &domxml::to_string(&root)).unwrap();
+        let c2 = domxml::read(&domxml::parse(&b.xml("test").unwrap()).unwrap());
+        assert_eq!((c2.vcpus, c2.memory_mib, c2.title.as_str()), (4, 2048, "Test box"));
+
+        // new VM with a fresh volume, like the New VM dialog
+        let pools = b.pools().unwrap();
+        let nets = b.networks().unwrap();
+        let path = b.create_volume(&pools[0].name, "deb.qcow2", 10, "qcow2").unwrap();
+        let xml = domxml::new_vm_xml(&NewVm {
+            name: "deb".into(),
+            os: OsKind::Linux,
+            memory_mib: 1024,
+            vcpus: 2,
+            uefi: false,
+            tpm: false,
+            disk_path: Some(path.clone()),
+            disk_format: "qcow2".into(),
+            iso: Some("/iso/debian.iso".into()),
+            nic: Some(Nic { kind: "network".into(), source: nets[0].name.clone(), ..Default::default() }),
+            domain_type: b.domain_type(),
+        });
+        b.define("", &xml).unwrap();
+        b.action("deb", Action::Start).unwrap();
+        assert!(b.list_vms().unwrap().iter().any(|v| v.name == "deb" && v.state == VmState::Running));
+
+        // snapshots
+        b.snapshot_create("deb", "s1", "first").unwrap();
+        assert_eq!(b.snapshots("deb").unwrap()[0].name, "s1");
+        b.snapshot_delete("deb", "s1").unwrap();
+        assert!(b.snapshots("deb").unwrap().is_empty());
+
+        // rename while off
+        b.action("deb", Action::ForceOff).unwrap();
+
+        // CD swap (the test driver has no live device update, so do it while off)
+        assert!(!b.change_media("deb", "sda", "/iso/other.iso").unwrap());
+        let c = domxml::read(&domxml::parse(&b.xml("deb").unwrap()).unwrap());
+        assert_eq!(c.disks.iter().find(|d| d.device == "cdrom").unwrap().source, "/iso/other.iso");
+        b.change_media("deb", "sda", "").unwrap();
+
+        let mut root = domxml::parse(&b.xml("deb").unwrap()).unwrap();
+        let mut c = domxml::read(&root);
+        c.name = "debian".into();
+        domxml::apply(&mut root, &c).unwrap();
+        b.define("deb", &domxml::to_string(&root)).unwrap();
+        assert!(b.list_vms().unwrap().iter().any(|v| v.name == "debian"));
+
+        // delete with storage
+        let removed = b.delete_vm("debian", true).unwrap();
+        assert!(removed.contains(&path), "{removed:?}");
+        assert!(!b.list_vms().unwrap().iter().any(|v| v.name == "debian"));
+    }
+}
