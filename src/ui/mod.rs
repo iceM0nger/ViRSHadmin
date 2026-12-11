@@ -8,6 +8,7 @@ pub mod hooks_view;
 pub mod icons;
 pub mod info;
 pub mod nic_row;
+pub mod pve_page;
 pub mod settings;
 pub mod stats;
 #[cfg(target_os = "linux")]
@@ -65,6 +66,10 @@ pub struct App {
     pub toasts: adw::ToastOverlay,
     pub split: adw::NavigationSplitView,
     pub backend: RefCell<Option<Arc<Backend>>>,
+    /// a Proxmox connection instead of libvirt (pve://host)
+    pub pve: RefCell<Option<Arc<crate::pve::Pve>>>,
+    pub pve_guests: RefCell<Vec<crate::pve::Guest>>,
+    pub pve_page: pve_page::PvePage,
     pub host: RefCell<Option<HostInfo>>,
     pub config: RefCell<Config>,
     pub conn_model: gtk::StringList,
@@ -244,6 +249,9 @@ impl App {
     }
 
     pub fn uri(&self) -> String {
+        if let Some(p) = self.pve.borrow().as_ref() {
+            return p.uri.clone();
+        }
         self.backend.borrow().as_ref().map(|b| b.uri.clone()).unwrap_or_default()
     }
 
@@ -269,6 +277,8 @@ impl App {
         self.generation.set(self.generation.get() + 1);
         let generation = self.generation.get();
         *self.backend.borrow_mut() = None;
+        *self.pve.borrow_mut() = None;
+        self.pve_guests.borrow_mut().clear();
         *self.host.borrow_mut() = None;
         self.vms.borrow_mut().clear();
         self.set_rows(&[]);
@@ -285,6 +295,9 @@ impl App {
             cfg.save();
         }
 
+        if crate::pve::is_pve(&conn.uri) {
+            return self.connect_pve(conn.uri.clone(), generation);
+        }
         let app = self.clone();
         let uri = conn.uri.clone();
         glib::spawn_future_local(async move {
@@ -362,6 +375,94 @@ impl App {
         );
     }
 
+    /// Log in to a Proxmox server over SSH and read it once.
+    fn connect_pve(self: &Rc<Self>, uri: String, generation: u64) {
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let r = gio::spawn_blocking(move || {
+                let (p, version) = crate::pve::Pve::open(&uri)?;
+                let c = p.cluster()?;
+                let cpu = c.nodes.first().and_then(|n| p.node_status(&n.name).ok()).and_then(|v| v["cpuinfo"]["model"].as_str().map(str::to_string)).unwrap_or_default();
+                Ok::<_, anyhow::Error>((p, version, c, cpu))
+            })
+            .await
+            .unwrap_or_else(|_| Err(anyhow!("worker thread panicked")));
+            if app.generation.get() != generation {
+                return;
+            }
+            match r {
+                Ok((p, version, c, cpu)) => {
+                    *app.pve.borrow_mut() = Some(Arc::new(p));
+                    app.show_pve_host(&version, &cpu, &c);
+                    app.apply_pve(c);
+                }
+                Err(err) => {
+                    app.host_page.set_icon_name(Some("network-error-symbolic"));
+                    app.host_page.set_title("Can't connect");
+                    app.host_page.set_description(Some(&format!(
+                        "{err:#}\n\nProxmox connections log in over SSH with a key (no password prompts): \
+                         ssh-copy-id root@your-server, then check that ssh root@your-server works."
+                    )));
+                }
+            }
+        });
+    }
+
+    fn show_pve_host(&self, version: &str, cpu: &str, c: &crate::pve::Cluster) {
+        let b = crate::hostinfo::bytes;
+        self.host_stack.set_visible_child_name("status");
+        self.host_page.set_icon_name(Some("network-server-symbolic"));
+        self.host_page.set_title("Proxmox VE");
+        let (vms, cts) = (c.guests.iter().filter(|g| g.kind == crate::pve::Kind::Vm).count(), c.guests.iter().filter(|g| g.kind == crate::pve::Kind::Ct).count());
+        let running = c.guests.iter().filter(|g| g.state == VmState::Running).count();
+        self.host_page.set_description(Some(&format!("{vms} VMs and {cts} containers, {running} running. Pick one on the left.")));
+        let mut m = format!("<tt>{}</tt>", glib::markup_escape_text(version));
+        for n in &c.nodes {
+            m += &format!(
+                "\n\n<big><b>{}</b></big> · {}\n{}{} threads · {:.0}% CPU · {} of {} RAM · up {}",
+                glib::markup_escape_text(&n.name),
+                if n.online { "online" } else { "offline" },
+                if cpu.is_empty() { String::new() } else { format!("{} · ", glib::markup_escape_text(cpu)) },
+                n.cpus,
+                n.cpu * 100.0,
+                b(n.mem),
+                b(n.maxmem),
+                crate::pve::uptime(n.uptime)
+            );
+        }
+        if !c.storage.is_empty() {
+            m += "\n\n<b>Storage</b>";
+            for s in &c.storage {
+                m += &format!("\n{} · {} of {}{}", glib::markup_escape_text(&s.name), b(s.used), b(s.size), if s.ok { "" } else { " · unavailable" });
+            }
+        }
+        self.host_details.set_markup(&m);
+        self.host_details.set_visible(true);
+    }
+
+    /// Proxmox guests into the sidebar (VMID as the key, name shown).
+    fn apply_pve(self: &Rc<Self>, c: crate::pve::Cluster) {
+        let vms: Vec<VmSummary> = c
+            .guests
+            .iter()
+            .map(|g| VmSummary {
+                name: g.vmid.to_string(),
+                title: if g.name.is_empty() { format!("{} {}", g.kind.short(), g.vmid) } else { g.name.clone() },
+                state: g.state,
+                vcpus: g.cpus,
+                mem_kib: g.mem / 1024,
+                max_mem_kib: g.maxmem / 1024,
+                cpu_time_ns: 0,
+                autostart: false,
+                cpu_now: Some(g.cpu * 100.0),
+                badge: format!("{} {}{}", g.kind.short(), g.vmid, if g.template { " · template" } else { "" }),
+            })
+            .collect();
+        *self.pve_guests.borrow_mut() = c.guests.clone();
+        self.pve_page.push(self, &c.guests);
+        self.apply_list(vms);
+    }
+
     fn show_host(&self, h: &HostInfo) {
         self.host_stack.set_visible_child_name("info");
         self.host_page.set_icon_name(Some("computer-symbolic"));
@@ -384,7 +485,20 @@ impl App {
     // ------------------------------------------------------------ VM list
 
     pub fn refresh(self: &Rc<Self>) {
-        if self.refreshing.get() || self.backend.borrow().is_none() {
+        if self.refreshing.get() {
+            return;
+        }
+        if let Some(p) = self.pve.borrow().clone() {
+            self.refreshing.set(true);
+            return pve_page::run(self, p, |p| p.cluster(), |app, r| {
+                app.refreshing.set(false);
+                match r {
+                    Ok(c) => app.apply_pve(c),
+                    Err(err) => app.error("Refreshing Proxmox failed", &err),
+                }
+            });
+        }
+        if self.backend.borrow().is_none() {
             return;
         }
         self.refreshing.set(true);
@@ -405,6 +519,10 @@ impl App {
         {
             let mut cpu = self.cpu.borrow_mut();
             for v in &vms {
+                if let Some(p) = v.cpu_now {
+                    cpu.insert(v.name.clone(), (0, now, p.clamp(0.0, 100.0)));
+                    continue;
+                }
                 let pct = match cpu.get(&v.name) {
                     Some(&(t, at, _)) if v.state == VmState::Running && v.cpu_time_ns >= t => {
                         let dt = now.duration_since(at).as_nanos().max(1) as f64;
@@ -422,6 +540,7 @@ impl App {
         let sel = self.selected.borrow().clone();
         if let Some(name) = sel {
             match vms.iter().find(|v| v.name == name) {
+                Some(_) if self.pve.borrow().is_some() => {}
                 Some(v) => self.vm.update_status(self, v),
                 None => self.select(None),
             }
@@ -466,6 +585,9 @@ impl App {
             r.name.set_label(if v.title.is_empty() { &v.name } else { &v.title });
             r.dot.set_css_classes(&["dot", v.state.css()]);
             let mut sub = format!("{} · {} vCPU · {}", v.state.label(), v.vcpus, fmt_kib(v.max_mem_kib));
+            if !v.badge.is_empty() {
+                sub = format!("{} · {sub}", v.badge);
+            }
             if v.state == VmState::Running {
                 sub += &format!(" · {:.0}% CPU", self.cpu_pct(&v.name));
             }
@@ -477,6 +599,15 @@ impl App {
     pub fn select(self: &Rc<Self>, name: Option<String>) {
         *self.selected.borrow_mut() = name.clone();
         match name {
+            Some(n) if self.pve.borrow().is_some() => {
+                let title = self.summary(&n).map(|v| v.title).unwrap_or_else(|| n.clone());
+                self.content_page.set_title(&title);
+                self.content_stack.set_visible_child_name("pve");
+                if let Ok(id) = n.parse() {
+                    self.pve_page.open(self, id);
+                }
+                self.split.set_show_content(true);
+            }
             Some(n) => {
                 let v = self.summary(&n);
                 self.content_page.set_title(&n);
@@ -619,6 +750,8 @@ pub fn build(application: &adw::Application) {
     let content_stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
     content_stack.add_named(&host_tv, Some("host"));
     content_stack.add_named(&vm.root, Some("vm"));
+    let pve_page = pve_page::PvePage::new();
+    content_stack.add_named(&pve_page.root, Some("pve"));
     let content_page = adw::NavigationPage::new(&content_stack, "Host");
 
     let split = adw::NavigationSplitView::builder()
@@ -647,6 +780,9 @@ pub fn build(application: &adw::Application) {
         toasts,
         split,
         backend: RefCell::new(None),
+        pve: RefCell::new(None),
+        pve_guests: RefCell::new(Vec::new()),
+        pve_page,
         host: RefCell::new(None),
         config: RefCell::new(config),
         conn_model,

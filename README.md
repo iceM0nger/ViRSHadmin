@@ -40,6 +40,7 @@ manage your VMs from a phone or another PC.
 - **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…); **network cards** you can open to change the adapter, MAC and a fixed IP; **shared folders** between host and guest (virtiofs)
 - **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Resize** (grows the disk with its last partition and file system), **Compact**, **Convert** (qcow2 ↔ raw), **Back up** (with progress), **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), an **Info** card with partitions and used / free space, and a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
 - **Snapshots**: take, revert, delete
+- **Proxmox VE servers** as a connection (`pve://host`, over SSH): every VM and LXC container in the sidebar with live state, CPU and memory; a page per guest with its details and live CPU, memory and network graphs; **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop**. See [Proxmox VE](#proxmox-ve)
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
 - Delete a VM, optionally with its disk images
 - Light / dark / follow-system theme, saved between runs
@@ -77,6 +78,32 @@ runs every executable file in `qemu.d/` too), so both run. Restart libvirt once 
 Don't call `virsh` from a hook: libvirt waits for the hook to finish, so calling back into it can
 hang it. ViRSHadmin warns when a script does. To have the `default` network up, run
 `sudo virsh net-autostart default` once instead.
+
+## Proxmox VE
+ViRSHadmin can show a Proxmox VE server next to your libvirt hosts. Menu → **Add connection…** →
+**Proxmox VE server (SSH)**, then the host: its name, IP or an alias from `~/.ssh/config`. That
+makes a `pve://host` connection (`pve://root@10.0.0.2` works too).
+
+It logs in with your SSH key; there are no password prompts. If `ssh root@your-server` doesn't
+log you straight in yet:
+
+```bash
+ssh-copy-id root@your-server
+```
+
+What you get:
+- **Sidebar**: every VM and LXC container, named and marked `VM 100` / `CT 105`, with live state,
+  cores, memory and CPU %, refreshed every 2 seconds. Templates are marked and have no power buttons.
+- **Host page**: the Proxmox version, each node (CPU model, threads, CPU %, RAM, uptime) and its storage.
+- **Guest page**: status, node, cores, memory, disk, uptime, network and disk totals, tags and any
+  lock (backup, migrate…), with live **CPU**, **memory** and **network** graphs.
+- **Power**: Start, Shut down, Reboot, Pause / Resume, Reset (VMs) and Force stop. Everything but
+  Start and Resume asks first. They're Proxmox tasks (`pvesh create …/status/<action>`), the same as
+  the web UI's buttons, so they show up in its task log.
+
+Under the hood it's `pvesh get … --output-format json` over one shared SSH connection. Proxmox
+connections work in the desktop window; the built-in web UI doesn't serve them yet. Consoles,
+hardware, snapshots and backups for Proxmox guests are coming.
 
 ## Disks view
 

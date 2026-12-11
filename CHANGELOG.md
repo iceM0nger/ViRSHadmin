@@ -6,6 +6,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Proxmox VE support** (first part): add a Proxmox server as a connection (Add connection → Proxmox VE server, or `pve://host`), over SSH with your key. The sidebar lists every VM and LXC container with live state, cores, memory and CPU %; the host page shows the version, nodes and storage; each guest has a page with its details and live CPU, memory and network graphs, and **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop** (asking first, except Start / Resume) as Proxmox tasks
+
 ### Fixed
 
 - **Before start script couldn't be saved when `/etc/libvirt/hooks/qemu` was your own hook script** (Save stayed greyed out). ViRSHadmin still leaves that script alone, and now adds `/etc/libvirt/hooks/qemu.d/virshadmin` next to it, which libvirt runs as well. Hooks that run `qemu.d/$1/$2/$3` are recognised as compatible too

@@ -56,6 +56,10 @@ pub struct VmSummary {
     pub max_mem_kib: u64,
     pub cpu_time_ns: u64,
     pub autostart: bool,
+    /// CPU use (0-100) when the server says it directly (Proxmox)
+    pub cpu_now: Option<f64>,
+    /// shown before the state in the list, e.g. "VM 100"
+    pub badge: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -257,6 +261,9 @@ fn version_str(v: u32) -> String {
 
 impl Backend {
     pub fn open(uri: &str) -> Result<Self> {
+        if crate::pve::is_pve(uri) {
+            bail!("{uri} is a Proxmox connection: those work in the desktop window only (not in the web UI yet)");
+        }
         let conn = Connect::open(Some(uri)).map_err(e).with_context(|| format!("connecting to {uri}"))?;
         // keep remote (ssh/tcp) connections from silently dying
         let _ = conn.set_keep_alive(5, 3);
@@ -368,6 +375,8 @@ impl Backend {
                 max_mem_kib: info.max_mem,
                 cpu_time_ns: info.cpu_time,
                 autostart: d.autostart().unwrap_or(false),
+                cpu_now: None,
+                badge: String::new(),
             });
         }
         out.sort_by_key(|v| v.name.to_lowercase());

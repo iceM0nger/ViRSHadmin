@@ -293,7 +293,7 @@ pub fn add_connection(app: &Rc<App>) {
     let g = adw::PreferencesGroup::new();
     let kind = string_combo(
         "Type",
-        &["Remote host over SSH".into(), "This computer (system)".into(), "This computer (user session)".into(), "Custom URI".into()],
+        &["Remote host over SSH".into(), "Proxmox VE server (SSH)".into(), "This computer (system)".into(), "This computer (user session)".into(), "Custom URI".into()],
     );
     let label = adw::EntryRow::builder().title("Display name").build();
     let host = adw::EntryRow::builder().title("Host (name or IP)").build();
@@ -302,15 +302,15 @@ pub fn add_connection(app: &Rc<App>) {
     for r in [kind.upcast_ref::<gtk::Widget>(), label.upcast_ref(), host.upcast_ref(), user.upcast_ref(), uri.upcast_ref()] {
         g.add(r);
     }
-    g.set_description(Some("SSH connections use your SSH keys (ssh-agent); password prompts aren't supported."));
+    g.set_description(Some("SSH connections use your SSH keys (ssh-agent); password prompts aren't supported. For Proxmox, an alias from ~/.ssh/config works as the host."));
     page.add(&g);
     {
         let (host, user, uri) = (host.clone(), user.clone(), uri.clone());
         kind.connect_selected_notify(move |k| {
             let s = k.selected();
-            host.set_visible(s == 0);
-            user.set_visible(s == 0);
-            uri.set_visible(s == 3);
+            host.set_visible(s <= 1);
+            user.set_visible(s <= 1);
+            uri.set_visible(s == 4);
         });
     }
     let (d, ok) = form(app, "Add connection", "Add", &page);
@@ -324,15 +324,28 @@ pub fn add_connection(app: &Rc<App>) {
                 }
                 ssh_uri(&user.text(), &host.text(), false)
             }
-            1 => "qemu:///system".into(),
-            2 => "qemu:///session".into(),
+            1 => {
+                let (h, us) = (host.text().trim().to_string(), user.text().trim().to_string());
+                if h.is_empty() {
+                    app.toast("Enter the Proxmox host (name, IP or SSH alias)");
+                    return;
+                }
+                let u = format!("{}{}{h}", crate::pve::SCHEME, if us.is_empty() { String::new() } else { format!("{us}@") });
+                if let Err(e) = crate::pve::target(&u) {
+                    app.toast(&format!("{e:#}"));
+                    return;
+                }
+                u
+            }
+            2 => "qemu:///system".into(),
+            3 => "qemu:///session".into(),
             _ => uri.text().trim().to_string(),
         };
         if u.is_empty() {
             return;
         }
         let name = if label.text().trim().is_empty() {
-            if kind.selected() == 0 { host.text().trim().to_string() } else { u.clone() }
+            if kind.selected() <= 1 { host.text().trim().to_string() } else { u.clone() }
         } else {
             label.text().trim().to_string()
         };
