@@ -17,7 +17,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
   **Copy** puts it all on the clipboard as text. Remote hosts show what libvirt reports
 - **Banner** across the top of the window (logo, name, tagline, version), like the README's. Settings → Appearance → **Show banner** turns it off
-- Glowing yellow **NEW BUILD · date time** marker on the banner for the first 4 starts of each new build; it comes back when a newer build runs. Starts that only go to the tray don't count. The build time is stamped at compile time (;  is respected)
+- Glowing yellow **NEW BUILD · date time** marker on the banner for the first 4 starts of each new build; it comes back when a newer build runs. Starts that only go to the tray don't count. The build time is stamped at compile time (`build.rs`; `SOURCE_DATE_EPOCH` is respected)
 
 ### Changed
 - The VM tabs have their own row under the header, so all labels fit; the header shows the VM's name
