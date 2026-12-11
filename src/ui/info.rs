@@ -38,6 +38,8 @@ pub struct InfoView {
     copy_btn: gtk::Button,
     pub refresh_btn: gtk::Button,
     live: Live,
+    head: adw::PreferencesGroup,
+    hint: Option<String>,
 }
 
 /// The "Live" graphs at the top of the Info view.
@@ -155,7 +157,15 @@ impl Live {
             ),
         );
         // the sticks: 2 × 32 GB DDR5-6000 · G.Skill, part, speed, channels
-        if let Some((head, more)) = crate::hostdev::memory_summary(crate::hostdev::memory_modules(), crate::hostdev::memory_slots()) {
+        let sticks = match &h.dmi_udev {
+            Some(t) => {
+                let slots = t.lines().find_map(|l| l.strip_prefix("E:MEMORY_ARRAY_NUM_DEVICES=").and_then(|v| v.trim().parse().ok())).unwrap_or(0);
+                crate::hostdev::memory_summary(&crate::hostdev::parse_mem_modules(t), slots)
+            }
+            None if h.remote => None,
+            None => crate::hostdev::memory_summary(crate::hostdev::memory_modules(), crate::hostdev::memory_slots()),
+        };
+        if let Some((head, more)) = sticks {
             self.mem.set_stats(&format!("<b>{}</b> · {more}", glib::markup_escape_text(&head)));
         }
         let mut mem = vec![("RAM", &h.mem, graph::CYAN, true)];
@@ -545,7 +555,7 @@ impl InfoView {
         disk_detail.head.append(&root_btn);
         let root_note = gtk::Label::builder().css_classes(["caption", "dim-label"]).xalign(0.0).wrap(true).use_markup(true).build();
         disk_detail.root.insert_child_after(&root_note, Some(&disk_detail.head));
-        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, disk_io: Default::default(), root_io: Default::default(), root_btn, root_note, last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, disk_io: Default::default(), root_io: Default::default(), root_btn, root_note, last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live, head: head.clone(), hint: hint.map(str::to_string) });
         {
             // the whole Cores card opens it
             let card = &v.live.cores.root;
@@ -736,9 +746,12 @@ impl InfoView {
             } else if state.is_some() {
                 self.root_ui(None);
             }
-            let from_root = self.root_io.borrow_mut().as_mut().and_then(|r| r.query(&names));
+            // which programs use the disks: only knowable on this PC
+            self.root_btn.set_visible(!h.remote);
+            let from_root = if h.remote { None } else { self.root_io.borrow_mut().as_mut().and_then(|r| r.query(&names)) };
             let who = match from_root {
                 Some(a) => a,
+                None if h.remote => Default::default(),
                 None => self.disk_io.borrow_mut().sample(&names),
             };
             let (sum, items) = disk_items(h, &who);
@@ -795,6 +808,20 @@ impl InfoView {
         }
         anim.play();
         *self.anim.borrow_mut() = Some(anim);
+    }
+
+    /// Whose numbers these are: this PC (None) or a server, by name.
+    pub fn set_machine(&self, server: Option<&str>) {
+        match server {
+            Some(s) => {
+                self.head.set_description(Some(&format!("The Proxmox server {s}, read over SSH")));
+                self.live.group.set_description(Some(&format!("{s}, updated every second · last 60 seconds")));
+            }
+            None => {
+                self.head.set_description(self.hint.as_deref());
+                self.live.group.set_description(Some("This PC, updated every second · last 60 seconds"));
+            }
+        }
     }
 
     /// Show or hide the live graphs (only for the PC this runs on).

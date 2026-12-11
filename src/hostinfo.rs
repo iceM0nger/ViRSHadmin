@@ -28,17 +28,17 @@ pub struct Section {
 }
 
 impl Section {
-    fn new(title: &str, icon: &'static str) -> Self {
+    pub fn new(title: &str, icon: &'static str) -> Self {
         Section { title: title.into(), icon, rows: Vec::new() }
     }
-    fn add(&mut self, label: &str, value: impl Into<String>) -> &mut Self {
+    pub fn add(&mut self, label: &str, value: impl Into<String>) -> &mut Self {
         let value = value.into();
         if !value.trim().is_empty() {
             self.rows.push(Row { label: label.into(), value, note: String::new() });
         }
         self
     }
-    fn add_note(&mut self, label: &str, value: impl Into<String>, note: impl Into<String>) -> &mut Self {
+    pub fn add_note(&mut self, label: &str, value: impl Into<String>, note: impl Into<String>) -> &mut Self {
         let value = value.into();
         if !value.trim().is_empty() {
             self.rows.push(Row { label: label.into(), value, note: note.into() });
@@ -99,11 +99,15 @@ pub fn is_local_uri(uri: &str) -> bool {
     uri.split_once("://").is_some_and(|(_, rest)| rest.starts_with('/'))
 }
 
-fn read(p: &str) -> String {
-    std::fs::read_to_string(p).unwrap_or_default().trim().to_string()
-}
 
 pub fn read_local() -> Local {
+    read_from(&crate::hoststats::Src::Local)
+}
+
+/// The same facts from this PC or a snapshot of another machine.
+pub fn read_from(src: &crate::hoststats::Src) -> Local {
+    let read = |p: &str| src.read(p).unwrap_or_default();
+    let names = |d: &str| src.list(d).into_iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>();
     let mut l = Local::default();
     let osr = read("/etc/os-release");
     l.os = osr
@@ -115,19 +119,15 @@ pub fn read_local() -> Local {
     l.uptime_s = read("/proc/uptime").split('.').next().and_then(|s| s.parse().ok()).unwrap_or(0);
     l.load = read("/proc/loadavg").split_whitespace().take(3).collect::<Vec<_>>().join("  ");
     l.cmdline = read("/proc/cmdline");
-    l.iommu_groups = std::fs::read_dir("/sys/kernel/iommu_groups").map(|d| d.count()).unwrap_or(0);
+    l.iommu_groups = names("/sys/kernel/iommu_groups").len();
     for m in ["kvm_amd", "kvm_intel"] {
-        if std::path::Path::new(&format!("/sys/module/{m}")).exists() {
+        if src.exists(format!("/sys/module/{m}")) {
             l.kvm_module = m.into();
             l.nested = read(&format!("/sys/module/{m}/parameters/nested"));
         }
     }
-    if let Ok(d) = std::fs::read_dir("/sys/bus/pci/drivers/vfio-pci") {
-        let mut v: Vec<String> = d
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains(':') && n.contains('.'))
-            .collect();
+    {
+        let mut v: Vec<String> = names("/sys/bus/pci/drivers/vfio-pci").into_iter().filter(|n| n.contains(':') && n.contains('.')).collect();
         v.sort();
         l.vfio_devices = v;
     }
@@ -141,14 +141,13 @@ pub fn read_local() -> Local {
     };
     l.swap_kib = kib("SwapTotal:");
     l.available_kib = kib("MemAvailable:");
-    if let Ok(d) = std::fs::read_dir("/sys/kernel/mm/hugepages") {
-        for e in d.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned(); // hugepages-2048kB
+    {
+        for p in src.list("/sys/kernel/mm/hugepages") {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(); // hugepages-2048kB
             let Some(size) = name.strip_prefix("hugepages-").and_then(|s| s.strip_suffix("kB")).and_then(|s| s.parse().ok()) else {
                 continue;
             };
-            let p = e.path();
-            let n = |f: &str| std::fs::read_to_string(p.join(f)).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            let n = |f: &str| src.read(p.join(f)).and_then(|s| s.parse().ok()).unwrap_or(0);
             l.hugepages.push((size, n("nr_hugepages"), n("free_hugepages")));
         }
         l.hugepages.sort();
@@ -174,7 +173,7 @@ fn page(kib: u64) -> String {
     if kib >= 1048576 { format!("{} GiB", kib / 1048576) } else if kib >= 1024 { format!("{} MiB", kib / 1024) } else { format!("{kib} KiB") }
 }
 
-fn duration(s: u64) -> String {
+pub fn duration(s: u64) -> String {
     let (d, h, m) = (s / 86400, s / 3600 % 24, s / 60 % 60);
     match (d, h) {
         (0, 0) => format!("{m} min"),

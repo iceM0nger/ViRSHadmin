@@ -8,7 +8,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ### Added
 
-- **Proxmox server page** like the Info tab: version, CPU, boot mode, kernel, uptime and updates waiting; live graphs of CPU with I/O wait, memory and swap, network, disk I/O, temperatures (CPU, NVMe, chipset, RAM) and CPU power; the busiest guests; storage with fill bars; disks with SMART health, SSD life left and live read / write; network bridges and ports with live traffic. Live numbers are read every 2 s only while the page is open, the rest every 5 minutes
+- **Proxmox servers get the real Info tab**: the same live Cores, Processor, Power, Memory, Temperatures, Network, Disks and interface cards as this PC, read over SSH once a second, and the same facts (system, motherboard, BIOS, CPU, RAM sticks, virtualization, vfio devices) plus Proxmox storage, every disk with SMART health, SSD life left and what uses it (passed to which VM, LVM, mounts), every guest's disks with their options, and the network setup
 
 ### Fixed
 

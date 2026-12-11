@@ -8,7 +8,6 @@ pub mod hooks_view;
 pub mod icons;
 pub mod info;
 pub mod nic_row;
-pub mod pve_host;
 pub mod pve_page;
 pub mod settings;
 pub mod stats;
@@ -71,7 +70,9 @@ pub struct App {
     pub pve: RefCell<Option<Arc<crate::pve::Pve>>>,
     pub pve_guests: RefCell<Vec<crate::pve::Guest>>,
     pub pve_page: pve_page::PvePage,
-    pub pve_host: pve_host::PveHost,
+    /// the Proxmox server's live numbers for the Info tab, and whether a read is under way
+    pub pve_sampler: RefCell<crate::hoststats::Sampler>,
+    pub pve_reading: Cell<bool>,
     pub host: RefCell<Option<HostInfo>>,
     pub config: RefCell<Config>,
     pub conn_model: gtk::StringList,
@@ -358,6 +359,32 @@ impl App {
     }
 
     pub fn load_host_info(self: &Rc<Self>) {
+        if let Some(p) = self.pve.borrow().clone() {
+            // the Proxmox server: the same Info tab, read over SSH
+            self.host_info.set_loading();
+            self.host_info.set_live(true);
+            self.host_info.set_machine(Some(crate::pve::target(&p.uri).unwrap_or_default().as_str()));
+            let node = self.pve_guests.borrow().first().map(|g| g.node.clone());
+            return pve_page::run(
+                self,
+                p,
+                move |p| {
+                    let node = match node {
+                        Some(n) => n,
+                        None => p.cluster()?.nodes.first().map(|n| n.name.clone()).ok_or_else(|| anyhow!("the server lists no node"))?,
+                    };
+                    p.host_report(&node)
+                },
+                |app, r| match r {
+                    Ok((s, notes)) => {
+                        app.host_info.set(&s);
+                        app.pve_sampler.borrow_mut().disk_notes = notes;
+                    }
+                    Err(e) => app.host_info.set_error(&format!("{e:#}")),
+                },
+            );
+        }
+        self.host_info.set_machine(None);
         self.host_info.set_loading();
         self.vm.info.set_loading();
         let local = crate::hostinfo::is_local_uri(&self.uri());
@@ -399,41 +426,18 @@ impl App {
             match r {
                 Ok((p, version, _cpu, c)) => {
                     *app.pve.borrow_mut() = Some(Arc::new(p));
-                    app.pve_host.reset(&version);
-                    app.host_stack.set_visible_child_name("pve");
+                    let _ = version;
+                    *app.pve_sampler.borrow_mut() = crate::hoststats::Sampler::remote();
+                    app.pve_reading.set(false);
+                    app.host_stack.set_visible_child_name("info");
                     app.apply_pve(c);
-                    app.load_pve_details();
+                    app.load_host_info();
                 }
                 Err(err) => {
                     app.host_page.set_icon_name(Some("network-error-symbolic"));
                     app.host_page.set_title("Can't connect");
                     app.host_page.set_description(Some(&format!("{err:#}")));
                 }
-            }
-        });
-    }
-
-    /// Disks, storage, network setup: on connect, then every 5 minutes while shown.
-    fn load_pve_details(self: &Rc<Self>) {
-        let h = &self.pve_host;
-        if h.details_busy.get() || h.details_at.get().is_some_and(|t| t.elapsed() < Duration::from_secs(300)) {
-            return;
-        }
-        let Some(p) = self.pve.borrow().clone() else { return };
-        let node = self.pve_guests.borrow().first().map(|g| g.node.clone());
-        h.details_busy.set(true);
-        pve_page::run(self, p, move |p| {
-            let node = match node {
-                Some(n) => n,
-                None => p.cluster()?.nodes.first().map(|n| n.name.clone()).ok_or_else(|| anyhow!("no node"))?,
-            };
-            p.node_details(&node)
-        }, |app, r| {
-            app.pve_host.details_busy.set(false);
-            app.pve_host.details_at.set(Some(Instant::now()));
-            match r {
-                Ok(d) => app.pve_host.set_details(d),
-                Err(e) => app.error("Reading the Proxmox server", &e),
             }
         });
     }
@@ -457,7 +461,6 @@ impl App {
             })
             .collect();
         *self.pve_guests.borrow_mut() = c.guests.clone();
-        self.pve_host.set_cluster(&c);
         self.pve_page.push(self, &c.guests);
         self.apply_list(vms);
     }
@@ -489,20 +492,10 @@ impl App {
         }
         if let Some(p) = self.pve.borrow().clone() {
             self.refreshing.set(true);
-            // the server's own counters only while its page is on show
-            let host = self.content_stack.visible_child_name().as_deref() == Some("host");
-            if host {
-                self.load_pve_details();
-            }
-            return pve_page::run(self, p, move |p| Ok((p.cluster()?, if host { p.node_live().ok() } else { None })), |app, r| {
+            return pve_page::run(self, p, |p| p.cluster(), |app, r| {
                 app.refreshing.set(false);
                 match r {
-                    Ok((c, live)) => {
-                        app.apply_pve(c);
-                        if let Some(l) = live {
-                            app.pve_host.push_live(l);
-                        }
-                    }
+                    Ok(c) => app.apply_pve(c),
                     Err(err) => app.error("Refreshing Proxmox failed", &err),
                 }
             });
@@ -751,8 +744,6 @@ pub fn build(application: &adw::Application) {
     let host_stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
     host_stack.add_named(&host_page, Some("status"));
     host_stack.add_named(&host_info.root, Some("info"));
-    let pve_host = pve_host::PveHost::new();
-    host_stack.add_named(&pve_host.root, Some("pve"));
     let host_tv = adw::ToolbarView::new();
     host_tv.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Host", "")).build());
     host_tv.set_content(Some(&host_stack));
@@ -794,7 +785,8 @@ pub fn build(application: &adw::Application) {
         pve: RefCell::new(None),
         pve_guests: RefCell::new(Vec::new()),
         pve_page,
-        pve_host,
+        pve_sampler: RefCell::new(crate::hoststats::Sampler::remote()),
+        pve_reading: Cell::new(false),
         host: RefCell::new(None),
         config: RefCell::new(config),
         conn_model,
@@ -990,10 +982,25 @@ pub fn build(application: &adw::Application) {
             if app.window.is_visible() {
                 let mut s = app.sampler.borrow_mut();
                 s.sample();
-                app.host_info.update_live(&s.hist);
+                let pve = app.pve.borrow().clone();
+                if pve.is_none() {
+                    app.host_info.update_live(&s.hist);
+                }
                 app.vm.info.update_live(&s.hist);
                 drop(s);
                 app.vm.tick_stats(&app);
+                // the Proxmox server: one SSH read a second, the same graphs
+                if let Some(p) = pve.filter(|_| !app.pve_reading.get()) {
+                    app.pve_reading.set(true);
+                    pve_page::run(&app, p, |p| p.snapshot(), |app, r| {
+                        app.pve_reading.set(false);
+                        if let Ok(snap) = r {
+                            let mut s = app.pve_sampler.borrow_mut();
+                            s.feed(snap);
+                            app.host_info.update_live(&s.hist);
+                        }
+                    });
+                }
             }
             glib::ControlFlow::Continue
         });

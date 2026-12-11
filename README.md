@@ -98,12 +98,13 @@ started from the menu or autostart.
 What you get:
 - **Sidebar**: every VM and LXC container, named and marked `VM 100` / `CT 105`, with live state,
   cores, memory and CPU %, refreshed every 2 seconds. Templates are marked and have no power buttons.
-- **Server page**, like the Info tab for this PC: the Proxmox version, CPU model, boot mode, kernel,
-  uptime and updates waiting, with live graphs of **CPU** (and I/O wait), **memory** and swap,
-  **network**, **disk I/O**, **temperatures** (CPU, NVMe, chipset, RAM) and **CPU power** in watts;
-  the **busiest guests**; **storage** with fill bars; every **disk** with its SMART health, life left
-  on SSDs and live read / write; and the **network** setup (bridges, addresses, gateway, ports) with
-  live traffic per interface.
+- **The same Info tab as this PC, for the server**: the live Cores grid per CCD, Processor, CPU power,
+  Memory (with the RAM sticks), Temperatures, Network, Disks and every network interface, read over
+  SSH once a second; then the server, motherboard and BIOS, processor, memory, virtualization
+  (IOMMU, vfio devices and the VM each one is passed to), **Proxmox storage**, **every disk in the
+  server** with SMART health, SSD life left and what uses it (passed through to which VM, LVM group,
+  mount point), **every guest's disks** (volume, size, whole disks passed through, cache / backup
+  options) and the Proxmox network setup.
 - **Guest page**: status, node, cores, memory, disk, uptime, network and disk totals, tags and any
   lock (backup, migrate…), with live **CPU**, **memory** and **network** graphs.
 - **Power**: Start, Shut down, Reboot, Pause / Resume, Reset (VMs) and Force stop. Everything but

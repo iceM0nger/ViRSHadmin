@@ -7,6 +7,129 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+/// Where the numbers come from: this PC's own /proc and /sys, or a copy of
+/// another machine's (a Proxmox server, read over SSH once a second).
+#[derive(Clone, Debug, Default)]
+pub enum Src {
+    #[default]
+    Local,
+    Snap(Snapshot),
+}
+
+/// Files, paths that exist and symlink targets from another machine.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    pub files: std::collections::HashMap<String, String>,
+    pub exists: std::collections::HashSet<String>,
+    pub links: std::collections::HashMap<String, String>,
+    /// `ip -j addr show` output
+    pub ip_json: String,
+}
+
+impl Snapshot {
+    /// Parse the output of the snapshot script (see `pve::SNAP_SCRIPT`):
+    /// `@@files` with `path\0line` lines, `@@exists`, `@@links` + `@@real`, `@@ip`.
+    pub fn parse(out: &str) -> Snapshot {
+        let mut s = Snapshot::default();
+        let mut part = "";
+        let (mut links, mut real) = (Vec::new(), Vec::new());
+        for l in out.lines() {
+            if let Some(p) = l.strip_prefix("@@").filter(|p| p.chars().all(|c| c.is_ascii_lowercase())) {
+                part = p;
+                continue;
+            }
+            match part {
+                "files" => {
+                    if let Some((path, line)) = l.split_once('\0') {
+                        let e = s.files.entry(path.to_string()).or_default();
+                        if !e.is_empty() {
+                            e.push('\n');
+                        }
+                        e.push_str(line);
+                        // a file's parent dirs exist too
+                        let mut d = Path::new(path).parent();
+                        while let Some(x) = d.filter(|x| x.as_os_str().len() > 1) {
+                            if !s.exists.insert(x.to_string_lossy().into_owned()) {
+                                break;
+                            }
+                            d = x.parent();
+                        }
+                    }
+                }
+                "exists" => {
+                    s.exists.insert(l.to_string());
+                }
+                "links" => links.push(l.to_string()),
+                "real" => real.push(l.to_string()),
+                "ip" => {
+                    s.ip_json.push_str(l);
+                    s.ip_json.push('\n');
+                }
+                _ => {}
+            }
+        }
+        s.links = links.into_iter().zip(real).collect();
+        for k in s.links.keys() {
+            s.exists.insert(k.clone());
+        }
+        s
+    }
+}
+
+impl Src {
+    fn key(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+    pub fn is_local(&self) -> bool {
+        matches!(self, Src::Local)
+    }
+    /// The whole file as it is.
+    pub fn raw(&self, p: impl AsRef<Path>) -> Option<String> {
+        match self {
+            Src::Local => fs::read_to_string(p).ok(),
+            Src::Snap(s) => s.files.get(&Self::key(p.as_ref())).map(|v| format!("{v}\n")),
+        }
+    }
+    /// The file, trimmed.
+    pub fn read(&self, p: impl AsRef<Path>) -> Option<String> {
+        self.raw(p).map(|s| s.trim().to_string())
+    }
+    pub fn exists(&self, p: impl AsRef<Path>) -> bool {
+        match self {
+            Src::Local => p.as_ref().exists(),
+            Src::Snap(s) => {
+                let k = Self::key(p.as_ref());
+                s.exists.contains(&k) || s.files.contains_key(&k)
+            }
+        }
+    }
+    /// Where a symlink really points.
+    pub fn real(&self, p: impl AsRef<Path>) -> Option<String> {
+        match self {
+            Src::Local => fs::canonicalize(p).ok().map(|p| p.to_string_lossy().into_owned()),
+            Src::Snap(s) => s.links.get(&Self::key(p.as_ref())).cloned(),
+        }
+    }
+    /// The full paths of what's in a directory.
+    pub fn list(&self, dir: impl AsRef<Path>) -> Vec<std::path::PathBuf> {
+        match self {
+            Src::Local => fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default(),
+            Src::Snap(s) => {
+                let pre = format!("{}/", Self::key(dir.as_ref()));
+                let mut v: Vec<String> = s
+                    .exists
+                    .iter()
+                    .chain(s.files.keys())
+                    .filter_map(|k| k.strip_prefix(&pre).map(|rest| format!("{pre}{}", rest.split('/').next().unwrap_or(rest))))
+                    .collect();
+                v.sort();
+                v.dedup();
+                v.into_iter().map(Into::into).collect()
+            }
+        }
+    }
+}
+
 /// Seconds of history kept for each graph.
 pub const HISTORY: usize = 60;
 
@@ -122,16 +245,16 @@ pub fn parse_disks(s: &str, is_disk: impl Fn(&str) -> bool) -> Vec<(String, Disk
 }
 
 /// What kind of disk `name` is, from sysfs.
-fn disk_kind(name: &str) -> &'static str {
+fn disk_kind(src: &Src, name: &str) -> &'static str {
     let b = Path::new("/sys/block").join(name);
-    let real = fs::canonicalize(&b).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let real = src.real(&b).unwrap_or_default();
     if name.starts_with("sr") {
         "CD/DVD"
     } else if real.contains("/usb") {
         "USB"
     } else if name.starts_with("nvme") {
         "NVMe SSD"
-    } else if read(b.join("queue/rotational")).as_deref() == Some("1") {
+    } else if src.read(b.join("queue/rotational")).as_deref() == Some("1") {
         "HDD"
     } else {
         "SSD"
@@ -204,6 +327,10 @@ pub struct History {
     pub public_ip: Option<String>,
     /// at least one sample was taken
     pub ready: bool,
+    /// another machine's /run/udev/data/+dmi:id (its RAM modules)
+    pub dmi_udev: Option<String>,
+    /// these numbers are another machine's (no GPUs, programs or public IP from here)
+    pub remote: bool,
 }
 
 #[derive(Default)]
@@ -220,13 +347,34 @@ pub struct Sampler {
     net_disks: crate::netdisks::Sampler,
     at: Option<Instant>,
     pub hist: History,
+    pub src: Src,
+    /// extra "used by" notes per disk name (sda → "VM 250 trueNAS")
+    pub disk_notes: std::collections::HashMap<String, Vec<String>>,
 }
 
 impl Sampler {
     pub fn new() -> Self {
         let mut s = Sampler::default();
-        s.hist.groups = core_groups(Path::new("/sys/devices/system/cpu"));
+        s.hist.groups = core_groups(&Src::Local, Path::new("/sys/devices/system/cpu"));
         s
+    }
+
+    /// A sampler for another machine, fed with `feed`.
+    pub fn remote() -> Self {
+        Sampler { src: Src::Snap(Snapshot::default()), ..Default::default() }
+    }
+
+    /// A fresh read of the other machine: sample it.
+    pub fn feed(&mut self, snap: Snapshot) {
+        self.src = Src::Snap(snap);
+        if self.hist.groups.is_empty() {
+            self.hist.groups = core_groups(&self.src, Path::new("/sys/devices/system/cpu"));
+        }
+        self.sample();
+        self.hist.remote = true;
+        if let Src::Snap(s) = &self.src {
+            self.hist.dmi_udev = s.files.get("/run/udev/data/+dmi:id").cloned();
+        }
     }
 
     /// Read everything once; call about once a second.
@@ -235,10 +383,11 @@ impl Sampler {
         let secs = self.at.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0).max(0.001);
         let first = self.at.is_none();
         self.at = Some(now);
+        let src = &self.src;
         let h = &mut self.hist;
 
         // CPU: the first line is the total, then one per CPU
-        if let Ok(stat) = fs::read_to_string("/proc/stat") {
+        if let Some(stat) = src.raw("/proc/stat") {
             let now_cpu = parse_stat(&stat);
             if !first && now_cpu.len() == self.cpu.len() && !now_cpu.is_empty() {
                 let loads: Vec<f64> = now_cpu.iter().zip(&self.cpu).map(|(n, p)| busy_pct(*p, *n)).collect();
@@ -255,15 +404,14 @@ impl Sampler {
         }
         h.mhz = (0..h.cores.len().max(self.cpu.len().saturating_sub(1)))
             .map(|i| {
-                fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"))
-                    .ok()
+                src.read(format!("/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"))
                     .and_then(|v| v.trim().parse::<f64>().ok())
                     .map(|k| k / 1000.0)
                     .unwrap_or(0.0)
             })
             .collect();
 
-        if let Ok(m) = fs::read_to_string("/proc/meminfo") {
+        if let Some(m) = src.raw("/proc/meminfo") {
             let (total, avail, st, sf) = parse_meminfo(&m);
             h.mem_total = total;
             h.mem_used = total.saturating_sub(avail);
@@ -273,13 +421,13 @@ impl Sampler {
             h.swap.push(pct(h.swap_used, st));
         }
 
-        if let Ok(d) = fs::read_to_string("/proc/net/dev") {
+        if let Some(d) = src.raw("/proc/net/dev") {
             // every interface: details every 5 s (or when the set changes), traffic every second
             let counters = parse_net_all(&d);
             let names: Vec<&str> = counters.iter().map(|c| c.0.as_str()).collect();
             let known: Vec<&str> = h.ifaces.iter().map(|i| i.name.as_str()).collect();
             if self.ticks % 5 == 0 || names.iter().any(|n| !known.contains(n)) || known.len() != names.len() {
-                let mut fresh = read_ifaces(&names);
+                let mut fresh = read_ifaces(src, &names);
                 for f in &mut fresh {
                     if let Some(old) = h.ifaces.iter().find(|o| o.name == f.name) {
                         f.rx = old.rx.clone();
@@ -300,7 +448,7 @@ impl Sampler {
                 self.ifnet.insert(name.clone(), (*rx, *tx));
             }
             self.ticks += 1;
-            let cur = parse_net(&d, |i| Path::new(&format!("/sys/class/net/{i}/device")).exists());
+            let cur = parse_net(&d, |i| src.exists(format!("/sys/class/net/{i}/device")));
             if let (Some(p), false) = (self.net, first) {
                 h.net_rx.push(cur.0.saturating_sub(p.0) as f64 / secs);
                 h.net_tx.push(cur.1.saturating_sub(p.1) as f64 / secs);
@@ -308,8 +456,8 @@ impl Sampler {
             self.net = Some(cur);
         }
 
-        if let Ok(d) = fs::read_to_string("/proc/diskstats") {
-            let cur = parse_disk(&d, |dev| Path::new(&format!("/sys/block/{dev}/device")).exists());
+        if let Some(d) = src.raw("/proc/diskstats") {
+            let cur = parse_disk(&d, |dev| src.exists(format!("/sys/block/{dev}/device")));
             if let (Some(p), false) = (self.disk, first) {
                 // sectors are always 512 bytes in diskstats
                 h.disk_r.push(cur.0.saturating_sub(p.0) as f64 * 512.0 / secs);
@@ -318,21 +466,25 @@ impl Sampler {
             self.disk = Some(cur);
 
             // each disk on its own, with details every 5 s
-            let now_disks = parse_disks(&d, |dev| Path::new(&format!("/sys/block/{dev}/device")).exists());
+            let now_disks = parse_disks(&d, |dev| src.exists(format!("/sys/block/{dev}/device")));
             let names: Vec<&String> = now_disks.iter().map(|d| &d.0).collect();
             let fresh = h.disks.iter().map(|d| &d.name).ne(names.iter().copied());
             if fresh || self.ticks % 5 == 1 {
-                let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                let mounts = src.raw("/proc/self/mountinfo").unwrap_or_default();
                 let mut list: Vec<DiskDev> = Vec::new();
                 for (name, _) in &now_disks {
                     let b = Path::new("/sys/block").join(name);
                     let old = h.disks.iter().find(|d| d.name == *name).cloned().unwrap_or_default();
                     list.push(DiskDev {
                         name: name.clone(),
-                        model: read(b.join("device/model")).unwrap_or_default(),
-                        kind: disk_kind(name),
-                        size: read(b.join("size")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 512,
-                        mounts: disk_mounts(&mounts, name),
+                        model: src.read(b.join("device/model")).unwrap_or_default(),
+                        kind: disk_kind(src, name),
+                        size: src.read(b.join("size")).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) * 512,
+                        mounts: {
+                            let mut m = disk_mounts(&mounts, name);
+                            m.extend(self.disk_notes.get(name).cloned().unwrap_or_default());
+                            m
+                        },
                         ..old
                     });
                 }
@@ -353,10 +505,12 @@ impl Sampler {
             }
             self.disk_prev = now_disks.into_iter().collect();
         }
-        self.net_disks.sample(&mut h.shares, secs);
+        if src.is_local() {
+            self.net_disks.sample(&mut h.shares, secs);
+        }
 
         // power: RAPL counts energy in µJ and wraps at max_energy_range_uj
-        let zones = rapl_zones(Path::new("/sys/class/powercap"));
+        let zones = rapl_zones(src, Path::new("/sys/class/powercap"));
         h.power_denied = zones.iter().any(|z| z.2.is_none());
         if self.rapl.len() != zones.len() {
             self.rapl = vec![None; zones.len()];
@@ -377,7 +531,7 @@ impl Sampler {
             self.rapl[i] = Some(now);
         }
 
-        let (temps, ccd) = read_temps(Path::new("/sys/class/hwmon"));
+        let (temps, ccd) = read_temps(src, Path::new("/sys/class/hwmon"));
         h.ccd_temp = ccd;
         for (label, v) in temps {
             match h.temps.iter_mut().find(|t| t.label == label) {
@@ -391,8 +545,9 @@ impl Sampler {
         }
 
         // GPUs every second (keeping each one's history), monitors every 5 s
-        let mut engine_loads = self.engines.sample();
-        for (fresh, busy, memp, watts) in crate::hostdev::read_gpus() {
+        let local = src.is_local();
+        let mut engine_loads = if local { self.engines.sample() } else { Default::default() };
+        for (fresh, busy, memp, watts) in if local { crate::hostdev::read_gpus() } else { Vec::new() } {
             let mut g = match h.gpus.iter().position(|o| o.pci == fresh.pci) {
                 Some(k) => {
                     let old = h.gpus.remove(k);
@@ -440,7 +595,7 @@ impl Sampler {
         }
         // live cards first, the busiest-looking (most memory) first
         h.gpus.sort_by(|a, b| b.live.cmp(&a.live).then(b.vram_total.cmp(&a.vram_total)));
-        if self.ticks % 5 == 1 || h.monitors.is_empty() && self.ticks < 3 {
+        if local && (self.ticks % 5 == 1 || h.monitors.is_empty() && self.ticks < 3) {
             h.monitors = crate::hostdev::read_monitors();
         }
         h.ready = !h.cpu.0.is_empty();
@@ -504,13 +659,13 @@ pub fn parse_net(s: &str, is_phys: impl Fn(&str) -> bool) -> (u64, u64) {
 
 /// RAPL zones: (name, wrap value, energy now in µJ or None when unreadable).
 /// Only the first package and its core zone, so multi-socket boxes don't double up.
-fn rapl_zones(dir: &Path) -> Vec<(String, u64, Option<u64>)> {
+fn rapl_zones(src: &Src, dir: &Path) -> Vec<(String, u64, Option<u64>)> {
     let mut out = Vec::new();
     for z in ["intel-rapl:0", "intel-rapl:0:0"] {
         let d = dir.join(z);
-        let Some(name) = read(d.join("name")) else { continue };
-        let max = read(d.join("max_energy_range_uj")).and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
-        out.push((name, max, read(d.join("energy_uj")).and_then(|v| v.parse().ok())));
+        let Some(name) = src.read(d.join("name")) else { continue };
+        let max = src.read(d.join("max_energy_range_uj")).and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
+        out.push((name, max, src.read(d.join("energy_uj")).and_then(|v| v.parse().ok())));
     }
     out
 }
@@ -550,12 +705,12 @@ pub fn is_public(ip: &str) -> bool {
 }
 
 /// Interfaces named in the default routes (/proc/net/route, /proc/net/ipv6_route).
-fn default_route_ifaces() -> Vec<String> {
+fn default_route_ifaces(src: &Src) -> Vec<String> {
     let mut v = Vec::new();
-    if let Ok(r) = fs::read_to_string("/proc/net/route") {
+    if let Some(r) = src.raw("/proc/net/route") {
         v.extend(parse_default_v4(&r));
     }
-    if let Ok(r) = fs::read_to_string("/proc/net/ipv6_route") {
+    if let Some(r) = src.raw("/proc/net/ipv6_route") {
         for l in r.lines() {
             let f: Vec<&str> = l.split_whitespace().collect();
             if f.len() >= 10 && f[0] == "00000000000000000000000000000000" && f[1] == "00" && f[9] != "lo" && !v.contains(&f[9].to_string()) {
@@ -578,14 +733,17 @@ pub fn parse_default_v4(route: &str) -> Vec<String> {
 }
 
 /// Details of the named interfaces; the one with the default route first.
-fn read_ifaces(names: &[&str]) -> Vec<Iface> {
-    let addrs = read_addrs();
-    let defaults = default_route_ifaces();
+fn read_ifaces(src: &Src, names: &[&str]) -> Vec<Iface> {
+    let addrs = match src {
+        Src::Local => read_addrs(),
+        Src::Snap(s) => parse_ip_json(&s.ip_json),
+    };
+    let defaults = default_route_ifaces(src);
     let mut v: Vec<Iface> = names
         .iter()
         .map(|&name| {
             let d = Path::new("/sys/class/net").join(name);
-            let has = |f: &str| d.join(f).exists();
+            let has = |f: &str| src.exists(d.join(f));
             let kind = if has("wireless") || has("phy80211") {
                 "Wi-Fi"
             } else if has("bridge") {
@@ -604,11 +762,11 @@ fn read_ifaces(names: &[&str]) -> Vec<Iface> {
             Iface {
                 name: name.to_string(),
                 kind,
-                state: read(d.join("operstate")).unwrap_or_default(),
-                mac: read(d.join("address")).unwrap_or_default(),
-                mtu: read(d.join("mtu")).and_then(|v| v.parse().ok()).unwrap_or(0),
-                speed: read(d.join("speed")).and_then(|v| v.parse::<i64>().ok()).filter(|v| *v > 0).map(|v| v as u32),
-                master: fs::read_link(d.join("master")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+                state: src.read(d.join("operstate")).unwrap_or_default(),
+                mac: src.read(d.join("address")).unwrap_or_default(),
+                mtu: src.read(d.join("mtu")).and_then(|v| v.parse().ok()).unwrap_or(0),
+                speed: src.read(d.join("speed")).and_then(|v| v.parse::<i64>().ok()).filter(|v| *v > 0).map(|v| v as u32),
+                master: src.real(d.join("master")).and_then(|p| Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned())),
                 addrs: addrs.iter().filter(|a| a.0 == name).map(|a| a.1.clone()).collect(),
                 default_route: defaults.iter().any(|d| d == name),
                 ..Default::default()
@@ -687,22 +845,18 @@ pub fn parse_disk(s: &str, is_disk: impl Fn(&str) -> bool) -> (u64, u64) {
         .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
 }
 
-fn read(p: impl AsRef<Path>) -> Option<String> {
-    fs::read_to_string(p).ok().map(|s| s.trim().to_string())
-}
-
 /// CPU groups by shared L3, biggest cache first marked "3D V-Cache" when the
 /// groups differ in size (X3D Ryzen), the others "higher clocks".
-pub fn core_groups(cpu_dir: &Path) -> Vec<CoreGroup> {
+pub fn core_groups(src: &Src, cpu_dir: &Path) -> Vec<CoreGroup> {
     let mut groups: Vec<CoreGroup> = Vec::new();
     for i in 0.. {
         let d = cpu_dir.join(format!("cpu{i}"));
-        if !d.exists() {
+        if !src.exists(&d) {
             break;
         }
         let idx = d.join("cache/index3");
-        let list = read(idx.join("shared_cpu_list")).unwrap_or_default();
-        let size = read(idx.join("size")).map(|s| parse_kib(&s)).unwrap_or(0);
+        let list = src.read(idx.join("shared_cpu_list")).unwrap_or_default();
+        let size = src.read(idx.join("size")).map(|s| parse_kib(&s)).unwrap_or(0);
         let cpus = parse_cpu_list(&list);
         if cpus.is_empty() || groups.iter().any(|g| g.cpus == cpus) {
             continue;
@@ -741,17 +895,16 @@ pub fn parse_cpu_list(s: &str) -> Vec<usize> {
 }
 
 /// Named temperatures worth graphing (°C), and the per-CCD ones in order.
-fn read_temps(hwmon: &Path) -> (Vec<(String, f64)>, Vec<f64>) {
+fn read_temps(src: &Src, hwmon: &Path) -> (Vec<(String, f64)>, Vec<f64>) {
     let mut out = Vec::new();
     let mut ccd: Vec<(u32, f64)> = Vec::new();
     let mut nvme_hot: Option<f64> = None;
-    let Ok(rd) = fs::read_dir(hwmon) else { return (out, Vec::new()) };
-    let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    let mut dirs = src.list(hwmon);
     dirs.sort();
     for d in dirs {
-        let name = read(d.join("name")).unwrap_or_default();
-        let temp = |n: u32| read(d.join(format!("temp{n}_input"))).and_then(|v| v.parse::<f64>().ok()).map(|m| m / 1000.0);
-        let label = |n: u32| read(d.join(format!("temp{n}_label"))).unwrap_or_default();
+        let name = src.read(d.join("name")).unwrap_or_default();
+        let temp = |n: u32| src.read(d.join(format!("temp{n}_input"))).and_then(|v| v.parse::<f64>().ok()).map(|m| m / 1000.0);
+        let label = |n: u32| src.read(d.join(format!("temp{n}_label"))).unwrap_or_default();
         match name.as_str() {
             "k10temp" | "coretemp" | "zenpower" => {
                 for n in 1..=16 {

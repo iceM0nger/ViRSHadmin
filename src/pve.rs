@@ -239,7 +239,7 @@ impl Pve {
         c
     }
 
-    fn sh(&self, cmd: &str) -> Result<String> {
+    pub(crate) fn sh(&self, cmd: &str) -> Result<String> {
         let out = self
             .ssh()
             .arg(format!("export LC_ALL=C; {cmd}"))
@@ -277,108 +277,9 @@ impl Pve {
 
 // ------------------------------------------------------------ the server itself
 
-/// Raw counters read in one go every 2 s (rates come from two of them).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NodeLive {
-    /// jiffies: all, idle (+iowait), iowait
-    pub cpu_total: u64,
-    pub cpu_idle: u64,
-    pub cpu_wait: u64,
-    pub mem_total: u64,
-    pub mem_avail: u64,
-    pub swap_total: u64,
-    pub swap_free: u64,
-    pub load: [f64; 3],
-    /// interface, rx bytes, tx bytes
-    pub net: Vec<(String, u64, u64)>,
-    /// whole disk, read bytes, written bytes, busy ms
-    pub disks: Vec<(String, u64, u64, u64)>,
-    /// chip, label, °C
-    pub temps: Vec<(String, String, f64)>,
-    /// CPU package energy (µJ), when the kernel offers it
-    pub energy_uj: Option<u64>,
-}
-
-const LIVE_SCRIPT: &str = "echo @@stat; head -1 /proc/stat; echo @@mem; cat /proc/meminfo; echo @@load; cat /proc/loadavg; \
-echo @@net; cat /proc/net/dev; echo @@disk; cat /proc/diskstats; echo @@temp; \
-for h in /sys/class/hwmon/hwmon*; do n=$(cat $h/name 2>/dev/null); for t in $h/temp*_input; do v=$(cat \"$t\" 2>/dev/null) && echo \"$n|$(cat ${t%_input}_label 2>/dev/null)|$v\"; done; done; \
-echo @@energy; cat /sys/class/powercap/intel-rapl:0/energy_uj 2>/dev/null; echo @@end";
-
 fn section<'a>(out: &'a str, name: &str) -> &'a str {
     let tag = format!("@@{name}\n");
     out.split(tag.as_str()).nth(1).map(|r| r.split("@@").next().unwrap_or("")).unwrap_or("")
-}
-
-/// Whole disks only (sda, nvme0n1, vda), not partitions or zram / loop / dm.
-fn whole_disk(n: &str) -> bool {
-    let nvme = n.starts_with("nvme") && n.contains('n') && !n.contains('p');
-    let sd = (n.starts_with("sd") || n.starts_with("vd") || n.starts_with("hd")) && n.len() == 3;
-    nvme && n[4..].contains('n') || sd
-}
-
-pub fn parse_live(out: &str) -> NodeLive {
-    let mut l = NodeLive::default();
-    if let Some(line) = section(out, "stat").lines().next() {
-        let v: Vec<u64> = line.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
-        if v.len() >= 5 {
-            // user nice system idle iowait irq softirq steal
-            l.cpu_total = v.iter().take(8).sum();
-            l.cpu_idle = v[3] + v[4];
-            l.cpu_wait = v[4];
-        }
-    }
-    for line in section(out, "mem").lines() {
-        let mut it = line.split_whitespace();
-        let (Some(k), Some(v)) = (it.next(), it.next().and_then(|v| v.parse::<u64>().ok())) else { continue };
-        match k {
-            "MemTotal:" => l.mem_total = v * 1024,
-            "MemAvailable:" => l.mem_avail = v * 1024,
-            "SwapTotal:" => l.swap_total = v * 1024,
-            "SwapFree:" => l.swap_free = v * 1024,
-            _ => {}
-        }
-    }
-    let ld: Vec<f64> = section(out, "load").split_whitespace().take(3).filter_map(|x| x.parse().ok()).collect();
-    if ld.len() == 3 {
-        l.load = [ld[0], ld[1], ld[2]];
-    }
-    for line in section(out, "net").lines().skip(2) {
-        let Some((name, rest)) = line.split_once(':') else { continue };
-        let v: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-        if v.len() >= 9 {
-            l.net.push((name.trim().to_string(), v[0], v[8]));
-        }
-    }
-    for line in section(out, "disk").lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 13 || !whole_disk(f[2]) {
-            continue;
-        }
-        let n = |i: usize| f[i].parse::<u64>().unwrap_or(0);
-        l.disks.push((f[2].to_string(), n(5) * 512, n(9) * 512, n(12)));
-    }
-    for line in section(out, "temp").lines() {
-        let p: Vec<&str> = line.splitn(3, '|').collect();
-        if let [chip, label, v] = p[..] {
-            if let Ok(m) = v.trim().parse::<f64>() {
-                let c = m / 1000.0;
-                if c > -30.0 && c < 150.0 {
-                    l.temps.push((chip.to_string(), label.to_string(), c));
-                }
-            }
-        }
-    }
-    l.energy_uj = section(out, "energy").trim().parse().ok();
-    l
-}
-
-/// Interfaces whose traffic is "the server's network": bridges, else
-/// physical NICs (not lo, tap/veth/fw* of guests).
-pub fn uplink(name: &str, any_bridge: bool) -> bool {
-    if any_bridge {
-        return name.starts_with("vmbr");
-    }
-    !(name == "lo" || ["tap", "veth", "fwbr", "fwpr", "fwln", "vmbr", "docker", "virbr"].iter().any(|p| name.starts_with(p)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -424,10 +325,7 @@ pub struct NodeDetails {
     pub sockets: u64,
     pub mhz: f64,
     pub version: String,
-    pub kernel: String,
     pub boot: String,
-    pub uptime: u64,
-    pub rootfs: (u64, u64),
     pub ksm_shared: u64,
     pub disks: Vec<PveDisk>,
     pub storage: Vec<PveStorage>,
@@ -456,10 +354,7 @@ pub fn parse_details(node: &str, out: &str) -> NodeDetails {
         sockets: n(&ci["sockets"]),
         mhz: ci["mhz"].as_str().and_then(|x| x.parse().ok()).unwrap_or(0.0),
         version: s(&st["pveversion"]),
-        kernel: s(&st["current-kernel"]["release"]),
         boot,
-        uptime: n(&st["uptime"]),
-        rootfs: (n(&st["rootfs"]["used"]), n(&st["rootfs"]["total"])),
         ksm_shared: n(&st["ksm"]["shared"]),
         ..Default::default()
     };
@@ -505,11 +400,6 @@ pub fn parse_details(node: &str, out: &str) -> NodeDetails {
 }
 
 impl Pve {
-    /// The counters behind the live graphs (one SSH round trip).
-    pub fn node_live(&self) -> Result<NodeLive> {
-        Ok(parse_live(&self.sh(LIVE_SCRIPT)?))
-    }
-
     /// Disks (with SMART health), storage, network setup, versions, updates.
     pub fn node_details(&self, node: &str) -> Result<NodeDetails> {
         check_node(node)?;
@@ -734,7 +624,7 @@ pub fn open_viewer(vv: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-fn check_node(n: &str) -> Result<()> {
+pub fn check_node(n: &str) -> Result<()> {
     if n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
         bail!("odd node name {n:?}");
     }
@@ -801,26 +691,14 @@ mod tests {
     }
 
     #[test]
-    fn node_live_and_details() {
-        let out = "@@stat\ncpu  100 0 50 800 20 5 5 0 0 0\n@@mem\nMemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 90 kB\n@@load\n0.38 0.31 0.23 1/900 1234\n@@net\nInter-| Receive\n face |bytes\n    lo: 5 1 0 0 0 0 0 0 5 1 0 0 0 0 0 0\nvmbr0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n@@disk\n 259 0 nvme0n1 10 0 200 0 20 0 400 0 0 30 0\n 259 1 nvme0n1p1 1 0 2 0 2 0 4 0 0 3 0\n 8 0 sda 1 0 8 0 1 0 8 0 0 7 0\n 8 1 sda1 1 0 8 0 1 0 8 0 0 7 0\n@@temp\nk10temp|Tctl|52750\nnvme|Composite|32850\nasusec|T_Sensor|-40000\n@@energy\n123456\n@@end\n";
-        let l = parse_live(out);
-        assert_eq!((l.cpu_total, l.cpu_idle, l.cpu_wait), (980, 820, 20));
-        assert_eq!((l.mem_total, l.mem_avail, l.swap_free), (1024000, 409600, 92160));
-        assert_eq!(l.load, [0.38, 0.31, 0.23]);
-        assert_eq!(l.net[1], ("vmbr0".into(), 1000, 2000));
-        assert_eq!(l.disks.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["nvme0n1", "sda"]);
-        assert_eq!(l.disks[0], ("nvme0n1".into(), 200 * 512, 400 * 512, 30));
-        assert_eq!(l.temps.len(), 2, "{:?}", l.temps);
-        assert_eq!(l.energy_uj, Some(123456));
-        assert!(uplink("vmbr0", true) && !uplink("enp7s0", true) && uplink("enp7s0", false) && !uplink("tap100i0", false));
-
+    fn node_details() {
         let det = "@@status\n{\"cpuinfo\":{\"model\":\"AMD Ryzen 9 5950X\",\"cores\":16,\"cpus\":32,\"sockets\":1,\"mhz\":\"3939.9\"},\"boot-info\":{\"mode\":\"efi\",\"secureboot\":0},\"pveversion\":\"pve-manager/9.3.1/x\",\"current-kernel\":{\"release\":\"7.0.14-30-pve\"},\"uptime\":1322178,\"rootfs\":{\"used\":10,\"total\":100}}\n@@disks\n[{\"devpath\":\"/dev/sdc\",\"model\":\"ST6000VX0023-2EF110\",\"size\":6001175126016,\"type\":\"hdd\",\"health\":\"PASSED\",\"wearout\":\"N/A\",\"used\":\"linux_raid_member\"},{\"devpath\":\"/dev/nvme0n1\",\"model\":\"INTEL SSD\",\"size\":512,\"type\":\"nvme\",\"health\":\"PASSED\",\"wearout\":97,\"used\":\"BIOS boot\"}]\n@@storage\n[{\"storage\":\"local\",\"type\":\"dir\",\"content\":\"images,rootdir\",\"used\":5,\"total\":10,\"active\":1}]\n@@net\n[{\"iface\":\"enp7s0\",\"type\":\"eth\",\"active\":1},{\"iface\":\"vmbr0\",\"type\":\"bridge\",\"active\":1,\"cidr\":\"10.10.1.2/24\",\"gateway\":\"10.10.1.1\",\"bridge_ports\":\"enp7s0\"}]\n@@upd\n32\n@@end\n";
         let d = parse_details("pve", det);
         assert_eq!((d.cpu_model.as_str(), d.cores, d.threads, d.boot.as_str()), ("AMD Ryzen 9 5950X", 16, 32, "UEFI, Secure Boot off"));
         assert_eq!((d.disks[0].dev.as_str(), d.disks[0].wearout, d.disks[1].wearout), ("/dev/nvme0n1", Some(97), None));
         assert_eq!(d.storage[0].content, "images, rootdir");
         assert_eq!((d.ifaces[0].name.as_str(), d.ifaces[0].cidr.as_str()), ("vmbr0", "10.10.1.2/24"));
-        assert_eq!((d.updates, d.rootfs), (Some(32), (10, 100)));
+        assert_eq!(d.updates, Some(32));
     }
 
     /// Reads a real server (no changes): VIRSHADMIN_PVE_TEST=pve://host cargo test pve_live -- --ignored --nocapture
@@ -837,7 +715,7 @@ mod tests {
         }
         for n in &c.nodes {
             let d = p.node_details(&n.name).unwrap();
-            println!("node {} online={} | {} {}c/{}t | {} | kernel {} | updates {:?}", n.name, n.online, d.cpu_model, d.cores, d.threads, d.boot, d.kernel, d.updates);
+            println!("node {} online={} | {} {}c/{}t | {} | updates {:?}", n.name, n.online, d.cpu_model, d.cores, d.threads, d.boot, d.updates);
             for k in &d.disks {
                 println!("  disk {} {} {} {} wear {:?}", k.dev, k.model, k.kind, k.health, k.wearout);
             }
@@ -848,11 +726,26 @@ mod tests {
                 println!("  iface {} {} {} {}", i.name, i.kind, i.cidr, i.ports);
             }
         }
-        let a = p.node_live().unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        let b = p.node_live().unwrap();
-        let busy = 100.0 * (1.0 - (b.cpu_idle - a.cpu_idle) as f64 / (b.cpu_total - a.cpu_total).max(1) as f64);
-        println!("live: cpu {busy:.1}% load {:?} mem {}/{} net {:?} disks {} temps {:?} energy {:?}", b.load, b.mem_total - b.mem_avail, b.mem_total, b.net.iter().map(|n| &n.0).collect::<Vec<_>>(), b.disks.len(), b.temps, b.energy_uj.is_some());
+            let (sections, notes) = p.host_report(&c.nodes[0].name).unwrap();
+            for sec in &sections {
+                println!("== {}", sec.title);
+                for r in &sec.rows {
+                    println!("  {}: {}  [{}]", r.label, r.value, r.note);
+                }
+            }
+            let mut sm = crate::hoststats::Sampler::remote();
+            sm.disk_notes = notes;
+            sm.feed(p.snapshot().unwrap());
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let t = std::time::Instant::now();
+            sm.feed(p.snapshot().unwrap());
+            let h = &sm.hist;
+            println!("snapshot in {:?}: cpu {:.1}% cores {} groups {:?} mhz0 {:.0} mem {}/{} temps {:?} pkg {:.0} W ifaces {:?} disks {:?}",
+                t.elapsed(), h.cpu.last(), h.cores.len(), h.groups.iter().map(|g| (g.cpus.len(), g.l3_kib)).collect::<Vec<_>>(), h.mhz.first().copied().unwrap_or(0.0),
+                h.mem_used, h.mem_total, h.temps.iter().map(|t| (t.label.clone(), t.hist.last())).collect::<Vec<_>>(), h.power_pkg.last(),
+                h.ifaces.iter().map(|i| (i.name.clone(), i.kind, i.addrs.len())).collect::<Vec<_>>(),
+                h.disks.iter().map(|d| (d.name.clone(), d.kind, d.mounts.clone())).collect::<Vec<_>>());
+            assert!(h.ready && !h.cores.is_empty());
         assert!(!c.nodes.is_empty());
     }
 }
