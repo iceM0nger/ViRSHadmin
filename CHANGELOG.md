@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.7] - 2026-12-11
 
 ### Added
 - **Live graphs** at the top of the Info tab, for the PC ViRSHadmin runs on. They update every second and show the last 60 seconds:
@@ -26,7 +26,6 @@ All notable changes to ViRSHadmin are listed here. The format follows
     - which GPU and port it's on, and when one screen is on two inputs
 
     On KDE, `kscreen-doctor` adds the current mode, scale, position, adaptive sync and HDR
-
   - **Power:** CPU package and core watts from the processor's own meter (RAPL), plus energy used since start. The rest of the PC has no meter, so wall power needs a plug-in one
   - **Network interfaces:** every interface (Ethernet, Wi-Fi, VPN, bridges, VM taps), each with:
     - state, addresses (public ones marked "external"), MAC, link speed, MTU and total traffic
@@ -36,6 +35,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
     The interface with the default route gets an **INTERNET** badge. The **public IP** (looked up from api.ipify.org when Info loads) shows in the card header, with a "NAT" note when the PC sits behind a router
 
   Remote connections don't show the graphs
+
+- README screenshot; `VIRSHADMIN_SCREENSHOT=out.png` (with `VIRSHADMIN_SCREENSHOT_DELAY=secs`) renders the window to a PNG at 2× and quits, for making screenshots
 
 ### Fixed
 - **Tray icon missing on KDE Plasma:** the icon is now sent as image data, so the panel doesn't have to find a file, and it's filed as an application. Before this, closing the window could leave ViRSHadmin running with no icon anywhere
@@ -144,6 +145,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.7]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.7
 [0.1.6]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.6
 [0.1.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.5
 [0.1.0]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.0

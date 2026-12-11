@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.6-7c3aed" alt="version">
+  <img src="https://img.shields.io/badge/version-0.1.7-7c3aed" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-22c55e" alt="license">
   <img src="https://img.shields.io/badge/GTK4-libadwaita-4a86cf" alt="GTK4 + libadwaita">
   <img src="https://img.shields.io/badge/made%20with-Rust-b7410e" alt="Rust">
@@ -14,6 +14,11 @@
 ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have to touch domain XML.
 (It's still there in the **XML** tab, for when you want it.) It also has a **web UI**, so you can
 manage your VMs from a phone or another PC.
+
+<p align="center">
+  <img src="assets/screenshot-info.png" alt="ViRSHadmin Info tab: live per-core load by CCD, CPU, power, memory, temperatures, network, disks and a card per GPU" width="100%">
+  <br><sub>The Info tab: live graphs of the PC it runs on (dark theme)</sub>
+</p>
 
 ## Features
 - Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI

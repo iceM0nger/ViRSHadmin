@@ -808,6 +808,21 @@ pub fn build(application: &adw::Application) {
     if !NO_WEB.with(|n| n.get()) {
         app.start_web();
     }
+    // developer aid for README screenshots:
+    // VIRSHADMIN_SCREENSHOT=out.png [VIRSHADMIN_SCREENSHOT_DELAY=secs] renders
+    // the window to a PNG at 2x after the delay, then quits
+    if let Ok(path) = std::env::var("VIRSHADMIN_SCREENSHOT") {
+        let delay = std::env::var("VIRSHADMIN_SCREENSHOT_DELAY").ok().and_then(|d| d.parse().ok()).unwrap_or(65);
+        let app = app.clone();
+        glib::timeout_add_seconds_local_once(delay, move || {
+            match screenshot(&app.window, &path) {
+                Ok(()) => eprintln!("screenshot saved to {path}"),
+                Err(e) => eprintln!("screenshot failed: {e}"),
+            }
+            app.quit();
+        });
+    }
+
     // live graphs: sample once a second while the window is up, so the
     // history is already there when you open Info
     {
@@ -872,4 +887,19 @@ pub fn build(application: &adw::Application) {
         app.count_run_once();
         window.present();
     }
+}
+
+/// Render a window to a PNG at twice its size (see VIRSHADMIN_SCREENSHOT).
+fn screenshot(window: &adw::ApplicationWindow, path: &str) -> Result<(), String> {
+    let (w, h) = (window.width() as f32, window.height() as f32);
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let snap = gtk::Snapshot::new();
+    snap.scale(2.0, 2.0);
+    paintable.snapshot(&snap, w as f64, h as f64);
+    let node = snap.to_node().ok_or("nothing to render")?;
+    let renderer = gtk::gsk::CairoRenderer::new();
+    renderer.realize(None).map_err(|e| e.to_string())?;
+    let tex = renderer.render_texture(&node, Some(&gtk::graphene::Rect::new(0.0, 0.0, w * 2.0, h * 2.0)));
+    renderer.unrealize();
+    tex.save_to_png(path).map_err(|e| e.to_string())
 }
