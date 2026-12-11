@@ -378,6 +378,7 @@ impl InfoView {
             self.root.add(&g);
             self.groups.borrow_mut().push(g);
         }
+        super::icons::decorate(self.root.upcast_ref());
         *self.text.borrow_mut() = hostinfo::as_text(sections);
         self.copy_btn.set_sensitive(true);
     }

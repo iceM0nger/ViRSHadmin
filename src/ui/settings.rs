@@ -192,6 +192,10 @@ pub fn show(app: &Rc<App>) {
 
     dialog.add(&page);
     dialog.present(Some(&app.window));
+    {
+        let d = dialog.clone();
+        gtk::glib::idle_add_local_once(move || super::icons::decorate(d.upcast_ref()));
+    }
 }
 
 /// Apply saved appearance at startup.

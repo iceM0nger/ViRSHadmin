@@ -4,6 +4,12 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **Coloured icons everywhere:** every row on Info, Overview, Hardware, Devices, Snapshots, Settings and the dialogs, and every graph card, now has a small coloured icon that says what it's about: CPU violet, memory cyan, disks blue, network green, display pink, firmware and boot amber, USB orange, PCI passthrough teal and so on
+- The Overview and Stats tabs had icons that don't exist in the icon theme, so they showed none; they now have real ones
+
 ## [0.1.10] - 2026-12-11
 
 ### Fixed

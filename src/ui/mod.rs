@@ -3,6 +3,7 @@
 pub mod banner;
 pub mod dialogs;
 pub mod graph;
+pub mod icons;
 pub mod info;
 pub mod settings;
 pub mod stats;
@@ -528,7 +529,7 @@ pub fn build(application: &adw::Application) {
     // before any window exists, so every window picks the icon up
     let icon_dir = settings::register_icon();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("{CSS}{}{}", banner::CSS, graph::CSS));
+    provider.load_from_string(&format!("{CSS}{}{}{}", banner::CSS, graph::CSS, icons::CSS));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("display"),
         &provider,

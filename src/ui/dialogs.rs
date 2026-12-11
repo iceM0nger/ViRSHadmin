@@ -30,6 +30,10 @@ fn form(app: &Rc<App>, title: &str, ok: &str, page: &adw::PreferencesPage) -> (a
         });
     }
     dialog.present(Some(&app.window));
+    {
+        let d = dialog.clone();
+        gtk::glib::idle_add_local_once(move || super::icons::decorate(d.upcast_ref()));
+    }
     (dialog, ok_btn)
 }
 
@@ -378,6 +382,10 @@ pub fn delete_vm(app: &Rc<App>, name: &str) {
         );
     });
     d.present(Some(&app.window));
+    {
+        let d = d.clone();
+        gtk::glib::idle_add_local_once(move || super::icons::decorate(d.upcast_ref()));
+    }
 }
 
 pub fn take_snapshot(app: &Rc<App>, vm: &str) {
@@ -449,6 +457,10 @@ pub fn confirm_snapshot(app: &Rc<App>, snap: &str, revert: bool) {
         );
     });
     d.present(Some(&app.window));
+    {
+        let d = d.clone();
+        gtk::glib::idle_add_local_once(move || super::icons::decorate(d.upcast_ref()));
+    }
 }
 
 // ------------------------------------------------------------------ devices
@@ -660,4 +672,8 @@ fn add_pci_dialog(app: &Rc<App>, devs: Vec<crate::backend::PciDev>) {
     tv.set_content(Some(&content));
     dialog.set_child(Some(&tv));
     dialog.present(Some(&app.window));
+    {
+        let d = dialog.clone();
+        gtk::glib::idle_add_local_once(move || super::icons::decorate(d.upcast_ref()));
+    }
 }

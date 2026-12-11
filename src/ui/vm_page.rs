@@ -198,7 +198,7 @@ impl VmPage {
         let ov_page = adw::PreferencesPage::new();
         ov_page.add(&g_status);
         super::info::widen(ov_page.upcast_ref(), 900);
-        stack.add_titled_with_icon(&ov_page, Some("overview"), "Overview", "speedometer-symbolic");
+        stack.add_titled_with_icon(&ov_page, Some("overview"), "Overview", "dialog-information-symbolic");
 
         // ---------------------------------------------------- hardware
         let hw_name = adw::EntryRow::builder().title("Name").build();
@@ -287,7 +287,7 @@ impl VmPage {
         xml_box.append(&xml_scroll);
         xml_box.append(&xml_bar);
         let stats = super::stats::StatsView::new();
-        stack.add_titled_with_icon(&stats.root, Some("stats"), "Stats", "utilities-system-monitor-symbolic");
+        stack.add_titled_with_icon(&stats.root, Some("stats"), "Stats", "power-profile-balanced-symbolic");
         stack.add_titled_with_icon(&xml_box, Some("xml"), "XML", "text-x-generic-symbolic");
 
         let root = adw::ToolbarView::new();
@@ -581,6 +581,7 @@ impl VmPage {
         self.fill_hardware();
         self.fill_devices(app, &cfg);
         self.fill_snapshots(app, snaps);
+        super::icons::decorate(self.stack.upcast_ref());
         if let Some(v) = app.summary(&self.name()) {
             self.update_status(app, &v);
         }
@@ -613,6 +614,7 @@ impl VmPage {
             self.ov_page.add(&g);
             self.ov_groups.borrow_mut().push(g);
         }
+        super::icons::decorate(self.ov_page.upcast_ref());
         *self.ov_text.borrow_mut() = crate::hostinfo::as_text(&sections);
     }
 
@@ -742,7 +744,8 @@ impl VmPage {
                 .subtitle(glib::markup_escape_text(&format!("{src}\n{} · {}", d.bus, if d.format.is_empty() { "—" } else { &d.format })).as_str())
                 .subtitle_selectable(true)
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name(if is_cd { "media-optical-symbolic" } else { "drive-harddisk-symbolic" }));
+            row.add_prefix(&super::icons::header(if is_cd { "media-optical-symbolic" } else { "drive-harddisk-symbolic" }));
+            row.add_css_class("has-ico");
             if is_cd {
                 let open = icon_button("document-open-symbolic", "Insert ISO…");
                 let target = d.target.clone();
@@ -788,7 +791,8 @@ impl VmPage {
                 .subtitle(glib::markup_escape_text(&format!("{} · {}", if n.model.is_empty() { "default" } else { &n.model }, n.mac)).as_str())
                 .subtitle_selectable(true)
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name("network-wired-symbolic"));
+            row.add_prefix(&super::icons::header("network-wired-symbolic"));
+            row.add_css_class("has-ico");
             let rm = icon_button("user-trash-symbolic", "Remove");
             let app2 = app.clone();
             rm.connect_clicked(move |_| app2.vm.edit(&app2, "Network interface removed", move |r| domxml::remove_device(r, "interface", i)));
@@ -806,7 +810,8 @@ impl VmPage {
             let row = adw::ActionRow::builder()
                 .title(format!("{} {}", h.kind.to_uppercase(), h.address))
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name("application-x-firmware-symbolic"));
+            row.add_prefix(&if h.kind == "usb" { super::icons::chip("media-removable-symbolic", "orange") } else { super::icons::chip("insert-link-symbolic", "teal") });
+            row.add_css_class("has-ico");
             let rm = icon_button("user-trash-symbolic", "Remove");
             let app2 = app.clone();
             rm.connect_clicked(move |_| app2.vm.edit(&app2, "Passthrough device removed", move |r| domxml::remove_device(r, "hostdev", i)));
@@ -839,7 +844,8 @@ impl VmPage {
                 .title(glib::markup_escape_text(&title).as_str())
                 .subtitle(glib::markup_escape_text(&sub).as_str())
                 .build();
-            row.add_prefix(&gtk::Image::from_icon_name("camera-photo-symbolic"));
+            row.add_prefix(&super::icons::header("camera-photo-symbolic"));
+            row.add_css_class("has-ico");
             let revert = icon_button("edit-undo-symbolic", "Revert to this snapshot");
             let del = icon_button("user-trash-symbolic", "Delete snapshot");
             {

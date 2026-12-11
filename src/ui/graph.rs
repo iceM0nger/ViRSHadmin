@@ -57,7 +57,7 @@ impl Graph {
     pub fn new(title: &str, icon: &str, scale: Scale) -> Graph {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "graph-card"]).build();
         let head = gtk::Box::builder().spacing(8).build();
-        head.append(&gtk::Image::builder().icon_name(icon).css_classes(["dim-label"]).build());
+        head.append(&super::icons::header(icon));
         let title = gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).build();
         head.append(&title);
         let legend = gtk::Box::builder().spacing(10).hexpand(true).halign(gtk::Align::End).build();
@@ -253,7 +253,7 @@ impl CoreGrid {
     pub fn titled(title: &str, tip: &'static str) -> CoreGrid {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "graph-card"]).build();
         let head = gtk::Box::builder().spacing(8).build();
-        head.append(&gtk::Image::builder().icon_name("view-grid-symbolic").css_classes(["dim-label"]).build());
+        head.append(&super::icons::header("view-grid-symbolic"));
         head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
         root.append(&head);
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
@@ -398,7 +398,7 @@ impl IfaceList {
     pub fn new() -> IfaceList {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
         let head = gtk::Box::builder().spacing(8).margin_start(4).build();
-        head.append(&gtk::Image::builder().icon_name("network-wired-symbolic").css_classes(["dim-label"]).build());
+        head.append(&super::icons::header("network-wired-symbolic"));
         head.append(&gtk::Label::builder().label("Network interfaces").css_classes(["heading"]).xalign(0.0).hexpand(true).build());
         let public = gtk::Label::builder()
             .use_markup(true)
@@ -518,7 +518,7 @@ impl MonitorList {
     pub fn new() -> MonitorList {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
         let head = gtk::Box::builder().spacing(8).margin_start(4).build();
-        head.append(&gtk::Image::builder().icon_name("video-display-symbolic").css_classes(["dim-label"]).build());
+        head.append(&super::icons::header("video-display-symbolic"));
         head.append(&gtk::Label::builder().label("Monitors").css_classes(["heading"]).xalign(0.0).build());
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
         root.append(&head);
