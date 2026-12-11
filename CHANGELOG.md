@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.25] - 2026-12-11
 
 ### Added
 - **Open a GPU card:** click a graphics card on the Info tab and it grows into a big view like Windows Task Manager's GPU page, with the same back arrow / Esc
@@ -237,6 +237,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.25]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.25
 [0.1.24]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.24
 [0.1.23]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.23
 [0.1.22]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.22
