@@ -101,9 +101,60 @@ pub fn decorate(w: &gtk::Widget) {
     }
 }
 
-/// A small 👆 that bobs, for cards you can click to open.
-pub fn tap_hint(tip: &str) -> gtk::Label {
-    gtk::Label::builder().label("👆").css_classes(["tap-hint"]).tooltip_text(tip).valign(gtk::Align::Center).build()
+/// A small 👆 that taps: it lifts and presses, and circles ripple out from
+/// the fingertip on every press (tap… tap… tap…). For cards you can click to
+/// open. All drawn in one area, so nothing gets laid out again per frame.
+pub fn tap_hint(tip: &str) -> gtk::DrawingArea {
+    const SIZE: i32 = 36;
+    // one press every 1.6 s, at 60% of the cycle
+    const PERIOD: f64 = 1.6;
+    const PRESS: f64 = 0.6;
+    let area = gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).tooltip_text(tip).valign(gtk::Align::Center).build();
+    area.set_draw_func(|a, cr, w, h| {
+        let Some(clock) = a.frame_clock() else { return };
+        let phase = (clock.frame_time() as f64 / 1e6 / PERIOD).fract();
+        let (w, h) = (w as f64, h as f64);
+        // the hand: lift to 4 px by 45%, press down at 60%, settle
+        let lift = if phase < 0.45 {
+            1.0 + 3.0 * (phase / 0.45)
+        } else if phase < PRESS {
+            4.0 - 4.0 * ((phase - 0.45) / (PRESS - 0.45))
+        } else {
+            (phase - PRESS) / (1.0 - PRESS)
+        };
+        let layout = a.create_pango_layout(Some("👆"));
+        let mut fd = gtk::pango::FontDescription::new();
+        fd.set_absolute_size(15.0 * gtk::pango::SCALE as f64);
+        layout.set_font_description(Some(&fd));
+        let (_, logical) = layout.pixel_extents();
+        let (gw, gh) = (logical.width() as f64, logical.height() as f64);
+        let gx = (w - gw) / 2.0;
+        let gy = h - gh - lift;
+        // fingertip: top-middle of the glyph, where it rests when pressed
+        let (cx, cy) = (w / 2.0 - 1.0, h - gh + 2.0);
+        let max_r = (w / 2.0 - 1.5).min(cy + 4.0);
+        for lag in [0.0, 0.18] {
+            let p = (phase - PRESS - lag).rem_euclid(1.0);
+            if p > 0.55 {
+                continue;
+            }
+            let k = p / 0.55;
+            cr.set_source_rgba(0.545, 0.361, 0.965, (1.0 - k).powf(1.5) * 0.8);
+            cr.set_line_width(1.8 - 0.8 * k);
+            cr.arc(cx, cy, 2.0 + (max_r - 2.0) * k, 0.0, std::f64::consts::TAU);
+            let _ = cr.stroke();
+        }
+        cr.push_group();
+        cr.move_to(gx, gy);
+        pangocairo::functions::show_layout(cr, &layout);
+        let _ = cr.pop_group_to_source();
+        let _ = cr.paint_with_alpha(if (0.4..0.75).contains(&phase) { 1.0 } else { 0.75 });
+    });
+    area.add_tick_callback(|a, _| {
+        a.queue_draw();
+        gtk::glib::ControlFlow::Continue
+    });
+    area
 }
 
 fn strip_markup(s: &str) -> String {
@@ -121,13 +172,6 @@ fn strip_markup(s: &str) -> String {
 }
 
 pub const CSS: &str = r#"
-@keyframes tap-bob {
-  0%   { transform: translateY(0) scale(1); opacity: 0.55; }
-  45%  { transform: translateY(-3px) scale(1.12); opacity: 1; }
-  60%  { transform: translateY(1px) scale(0.94); opacity: 1; }
-  100% { transform: translateY(0) scale(1); opacity: 0.55; }
-}
-.tap-hint { font-size: 15px; animation: tap-bob 1.6s ease-in-out infinite; }
 .ico { padding: 5px; border-radius: 8px; -gtk-icon-size: 14px; }
 .ico-violet { color: #8b5cf6; background-color: alpha(#8b5cf6, 0.16); }
 .ico-cyan   { color: #06b6d4; background-color: alpha(#06b6d4, 0.16); }
