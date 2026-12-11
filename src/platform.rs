@@ -18,6 +18,40 @@ use std::path::Path;
 
 pub const APP_ID: &str = "io.github.icem0nger.ViRSHadmin";
 
+/// Where an SSH agent listens when SSH_AUTH_SOCK isn't passed on (started
+/// from a menu, autostart or a tray copy from before the agent): the systemd
+/// user agent, GNOME / KDE keyring agents. `exists` is for tests.
+pub fn find_ssh_agent(runtime: &std::path::Path, exists: impl Fn(&std::path::Path) -> bool) -> Option<std::path::PathBuf> {
+    ["ssh-agent.socket", "gcr/ssh", "keyring/ssh", "openssh_agent"].iter().map(|n| runtime.join(n)).find(|p| exists(p))
+}
+
+/// Before anything starts: give ssh (ours and libvirt's) the SSH agent and a
+/// passphrase window if the environment didn't.
+pub fn ssh_env() {
+    if cfg!(windows) {
+        return;
+    }
+    let is_sock = |p: &std::path::Path| {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket())
+    };
+    let have = std::env::var_os("SSH_AUTH_SOCK").is_some_and(|s| is_sock(std::path::Path::new(&s)));
+    if !have {
+        if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR") {
+            if let Some(s) = find_ssh_agent(std::path::Path::new(&rt), is_sock) {
+                // SAFETY: called first thing in main, before any thread exists
+                unsafe { std::env::set_var("SSH_AUTH_SOCK", s) };
+            }
+        }
+    }
+    if std::env::var_os("SSH_ASKPASS").is_none() {
+        if let Some(a) = ["/usr/bin/ksshaskpass", "/usr/lib/ssh/x11-ssh-askpass", "/usr/lib/seahorse/ssh-askpass"].iter().find(|p| std::path::Path::new(p).exists()) {
+            // SAFETY: as above
+            unsafe { std::env::set_var("SSH_ASKPASS", a) };
+        }
+    }
+}
+
 /// Can a window be shown at all? If not, ViRSHadmin runs as the web UI only.
 pub fn has_display() -> bool {
     if cfg!(windows) {
@@ -140,6 +174,14 @@ pub fn set_autostart(on: bool) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_lookup() {
+        let rt = std::path::Path::new("/run/user/1000");
+        assert_eq!(super::find_ssh_agent(rt, |p| p.ends_with("gcr/ssh")), Some(rt.join("gcr/ssh")));
+        assert_eq!(super::find_ssh_agent(rt, |p| p.ends_with("ssh-agent.socket") || p.ends_with("gcr/ssh")), Some(rt.join("ssh-agent.socket")));
+        assert_eq!(super::find_ssh_agent(rt, |_| false), None);
+    }
+
     use super::*;
 
     #[cfg(not(windows))]

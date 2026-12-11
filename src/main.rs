@@ -186,6 +186,7 @@ fn config_flag() -> String {
 }
 
 fn main() -> gtk::glib::ExitCode {
+    platform::ssh_env();
     // libvirt prints every error to stderr by default; we show them as toasts instead
     virt::error::clear_error_callback();
     let mut cli = parse_cli();

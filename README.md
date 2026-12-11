@@ -91,6 +91,10 @@ log you straight in yet:
 ssh-copy-id root@your-server
 ```
 
+If your key has a passphrase, keep it in an SSH agent (ViRSHadmin never types passphrases):
+`systemctl --user enable --now ssh-agent`, then `ssh-add`. ViRSHadmin finds the agent even when it's
+started from the menu or autostart.
+
 What you get:
 - **Sidebar**: every VM and LXC container, named and marked `VM 100` / `CT 105`, with live state,
   cores, memory and CPU %, refreshed every 2 seconds. Templates are marked and have no power buttons.

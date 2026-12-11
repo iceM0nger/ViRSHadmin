@@ -323,10 +323,15 @@ impl App {
                 Err(err) => {
                     app.host_page.set_icon_name(Some("network-error-symbolic"));
                     app.host_page.set_title("Can't connect");
-                    app.host_page.set_description(Some(&format!(
-                        "{err:#}\n\nCheck that libvirtd/virtqemud is running and that your user is in the libvirt group. \
-                         SSH connections need key-based login."
-                    )));
+                    let e = format!("{err:#}");
+                    let hint = if e.contains("nc: invalid option") || e.contains("libvirt-sock") && e.contains("No such file") {
+                        "That server has no libvirt. If it's a Proxmox VE server, add it as Add connection → Proxmox VE server (SSH) instead."
+                    } else if e.contains("ssh-askpass") || e.contains("Permission denied") {
+                        "The SSH login needs your key: start an SSH agent and add your key (systemctl --user enable --now ssh-agent, then ssh-add), or copy it to the server with ssh-copy-id."
+                    } else {
+                        "Check that libvirtd/virtqemud is running and that your user is in the libvirt group. SSH connections need key-based login."
+                    };
+                    app.host_page.set_description(Some(&format!("{e}\n\n{hint}")));
                 }
             }
         });
@@ -399,10 +404,7 @@ impl App {
                 Err(err) => {
                     app.host_page.set_icon_name(Some("network-error-symbolic"));
                     app.host_page.set_title("Can't connect");
-                    app.host_page.set_description(Some(&format!(
-                        "{err:#}\n\nProxmox connections log in over SSH with a key (no password prompts): \
-                         ssh-copy-id root@your-server, then check that ssh root@your-server works."
-                    )));
+                    app.host_page.set_description(Some(&format!("{err:#}")));
                 }
             }
         });

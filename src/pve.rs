@@ -226,7 +226,7 @@ impl Pve {
     /// Check we can log in and it's a Proxmox server.
     pub fn open(uri: &str) -> Result<(Pve, String)> {
         let p = Pve { uri: uri.to_string(), target: target(uri)? };
-        let v = p.sh("pveversion").context("is this a Proxmox VE server?")?;
+        let v = p.sh("pveversion").map_err(|e| if e.to_string().starts_with("can't log in") { e } else { e.context("is this a Proxmox VE server?") })?;
         Ok((p, v.trim().to_string()))
     }
 
@@ -250,7 +250,7 @@ impl Pve {
             let err = String::from_utf8_lossy(&out.stderr);
             let err = err.lines().filter(|l| !l.trim().is_empty() && !l.contains("perl: warning") && !l.contains("LC_ALL")).last().unwrap_or("").trim().to_string();
             if out.status.code() == Some(255) {
-                bail!("can't log in to {} over SSH: {}. It needs key login (ssh-copy-id), no password prompts", self.target, if err.is_empty() { "no reason given".into() } else { err });
+                bail!("{}", login_help(&self.target, &err));
             }
             bail!("{}", if err.is_empty() { format!("{cmd} failed") } else { err });
         }
@@ -280,6 +280,28 @@ impl Pve {
         let out = self.sh(&format!("pvesh create /nodes/{}/{}/{}/status/{} --output-format json", g.node, g.kind.api(), g.vmid, p.api()))?;
         Ok(out.trim().trim_matches('"').to_string())
     }
+}
+
+/// An SSH login failure, with what to do about it.
+pub fn login_help(target: &str, err: &str) -> String {
+    let why = if err.is_empty() { "no reason given" } else { err };
+    let fix = if err.contains("Permission denied") {
+        if std::env::var_os("SSH_AUTH_SOCK").is_none() {
+            "No SSH agent is running, so a key with a passphrase can't be used (ViRSHadmin doesn't type passphrases). \
+             Start one (systemctl --user enable --now ssh-agent), add your key (ssh-add), then Reconnect. \
+             If the server doesn't have your key yet: ssh-copy-id"
+                .to_string()
+        } else {
+            "The server refused every key your SSH agent offered. Add yours with ssh-add (ssh-add -l lists them), \
+             or copy it to the server once with ssh-copy-id; then Reconnect"
+                .to_string()
+        }
+    } else if err.contains("Could not resolve") || err.contains("timed out") || err.contains("No route") || err.contains("refused") {
+        "Check the address and that SSH (port 22) is reachable".to_string()
+    } else {
+        "It needs SSH key login; check that ssh in a terminal gets in without a password".to_string()
+    };
+    format!("can't log in to {target} over SSH: {why}\n\n{fix}")
 }
 
 fn runtime_dir() -> std::path::PathBuf {
@@ -538,6 +560,7 @@ mod tests {
     #[test]
     #[ignore]
     fn pve_live() {
+        crate::platform::ssh_env();
         let uri = std::env::var("VIRSHADMIN_PVE_TEST").expect("set VIRSHADMIN_PVE_TEST");
         let (p, v) = Pve::open(&uri).unwrap();
         println!("{v}");

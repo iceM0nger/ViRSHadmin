@@ -6,6 +6,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **SSH connections failed with keys that have a passphrase** when ViRSHadmin was started from the menu, autostart or the tray, because it didn't know where your SSH agent was. It now finds the agent itself (systemd's ssh-agent, GNOME / KDE keyrings) and sets a passphrase window (ksshaskpass) for libvirt's ssh
+- **Clearer "Can't connect" messages:** a refused SSH login says whether no agent is running or the server refused your keys, and what to run; a libvirt connection to a server without libvirt (such as Proxmox) says to add it as a Proxmox VE server instead
+
 ## [0.1.28] - 2026-12-12
 
 ### Added
