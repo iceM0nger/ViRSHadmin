@@ -955,8 +955,9 @@ fn mount(img: &Img, dir: &Path, rw: bool) -> Result<String> {
     let out = c.arg("-m").arg(&dev).arg(dir).output().context("running guestmount")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).to_string();
-        // Windows left NTFS half-closed: read-only still works
-        if rw && windows_dirty(&err) {
+        // read-write refused (on NTFS nearly always Windows left it half-closed,
+        // and guestmount doesn't pass that reason on): read-only often still works
+        if rw {
             let mut c = Command::new("guestmount");
             guestfs_env(&mut c);
             if !img.format.is_empty() {
@@ -968,11 +969,16 @@ fn mount(img: &Img, dir: &Path, rw: bool) -> Result<String> {
             }
             let again = c.arg("-m").arg(&dev).arg(dir).output().context("running guestmount")?;
             if again.status.success() {
-                return Ok(format!(
-                    "Mounted {dev} read-only at {}: Windows didn't fully shut down (Fast Startup or hibernation), so writing is refused. \
-                     For read-write, turn off Fast Startup in Windows (Power Options) and shut it down again.",
-                    dir.display()
-                ));
+                let ntfs = windows_dirty(&err) || csv.lines().any(|l| l.starts_with(&format!("{dev},")) && l.contains(",ntfs,"));
+                return Ok(if ntfs {
+                    format!(
+                        "Mounted {dev} read-only at {}: read-write was refused because Windows didn't fully shut this disk down (Fast Startup or hibernation). \
+                         For read-write: in Windows turn off Fast Startup (Power Options) and shut down fully (or run chkdsk /f on that drive), then mount again.",
+                        dir.display()
+                    )
+                } else {
+                    format!("Mounted {dev} read-only at {}: read-write was refused (the file system may need Check / Fix FS first).", dir.display())
+                });
             }
         }
         bail!("{}", explain(&err));
@@ -996,7 +1002,7 @@ pub fn explain(err: &str) -> String {
         " · libguestfs can't read the kernel it boots its helper VM with: sudo chmod 0644 /boot/vmlinuz-*"
     } else if e.contains("Permission denied") {
         " · this user can't open the image (it belongs to root): ViRSHadmin asks for your password for that"
-    } else if e.contains("lock") {
+    } else if e.contains("\" lock") || e.contains("write lock") || e.contains("is locked") || e.contains("Failed to lock") {
         " · something else has the image open (the VM, or another mount): shut it down or unmount it first"
     } else {
         ""
@@ -1059,6 +1065,8 @@ mod tests {
         assert_eq!(parse_mounted(mi, "/x"), None);
         assert!(mount_dir("my vm/../x", "vda").to_string_lossy().ends_with("/mnt/virtual/my_vm_.._x-vda"));
         assert!(Op::Mount { dir: "/x".into(), rw: false }.writes() == false && Op::Fix.writes());
+        assert!(!explain("mount: wrong fs type, bad option, bad superblock on /dev/sda1").contains("something else"));
+        assert!(explain("qemu: Failed to get \"write\" lock").contains("something else"));
         assert!(Op::Resize { bytes: 1 }.writes() && !Op::Info.writes() && !Op::Backup { dest: "/x".into(), compress: false }.writes());
 
         let q = parse_qinfo(r#"{"virtual-size": 536870912000, "filename": "x.qcow2", "format": "qcow2", "actual-size": 300000000000, "snapshots": [{"id": "1"}]}"#).unwrap();

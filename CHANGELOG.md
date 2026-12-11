@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-12-11
+
 ### Added
 
 - **Disk tools on the Devices tab:** click a VM's disk to open its drop-down with **Mount** (on this PC, in `~/mnt/virtual/<vm>-<disk>`, with Open folder; read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (image and every file system, reads only), **Fix FS** (ext2/3/4, XFS, FAT; NTFS basics; Btrfs checked only), **Initialize** (new GPT or MBR table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32 with a label). Uses libguestfs (`pala -S libguestfs`), so guest disks never touch this PC's kernel. Writing needs the VM off; erasing needs you to type the disk's name. Root-owned images go through pkexec (`virshadmin --disk-tool`), with its own password-window text
@@ -22,7 +24,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 - **Mount said "no file system found" on disks full of data.** `virt-filesystems --long` has an MBR column before Size, so every file system was skipped. Columns are now found by name. The message also no longer tells you to format a disk; it shows libguestfs's real error, with a hint for the usual causes (/dev/kvm access, kernel not readable, image owned by root, image in use)
 - **Mount failed with "virt-filesystems: invalid option -- 'b'"** on data disks: that option doesn't exist (sizes are in bytes already), so it's gone
-- **Windows disks that weren't fully shut down** (Fast Startup or hibernation) now mount read-only instead of failing, with how to get read-write back
+- **Windows disks that weren't fully shut down** (Fast Startup or hibernation) now mount read-only instead of failing, with how to get read-write back. This now works even when libguestfs doesn't say why read-write was refused (it usually doesn't)
+- **"something else has the image open" was shown for any bad mount**: the check matched "super*block*". It now only shows for real image locks
 
 ## [0.1.26] - 2026-12-11
 
@@ -268,7 +271,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.27
 [0.1.26]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.26
 [0.1.25]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.25
 [0.1.24]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.24
