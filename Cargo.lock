@@ -1347,7 +1347,7 @@ checksum = "03c2856837ef78f57382f06b2b8563a2f512f7185d732608fd9176cb3b8edf0e"
 
 [[package]]
 name = "virshadmin"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "anyhow",
  "async-channel",

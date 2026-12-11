@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-12-12
+
 ### Added
 
 - **Proxmox VE support** (first part): add a Proxmox server as a connection (Add connection → Proxmox VE server, or `pve://host`), over SSH with your key. The sidebar lists every VM and LXC container with live state, cores, memory and CPU %; the host page shows the version, nodes and storage; each guest has a page with its details and live CPU, memory and network graphs, and **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop** (asking first, except Start / Resume) as Proxmox tasks
@@ -281,7 +283,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.28
 [0.1.27]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.27
 [0.1.26]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.26
 [0.1.25]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.25
