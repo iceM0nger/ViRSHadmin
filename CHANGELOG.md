@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.10] - 2026-12-11
 
 ### Fixed
 - GPU cards showed only the PCIe link of the moment, so an idle PCIe 5.0 card read "PCIe 4.0 x16". GPUs slow the link down when idle to save power, so the card now shows both: "PCIe 4.0 x16 now · 5.0 x16 max (slows down when idle)". It also warns when the slot holds the card back (for example a 5.0 card in a 4.0 or x8 slot)
@@ -174,6 +174,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.10]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.10
 [0.1.9]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.9
 [0.1.8]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.8
 [0.1.7]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.7
