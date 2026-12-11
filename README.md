@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.5-7c3aed" alt="version">
+  <img src="https://img.shields.io/badge/version-0.1.6-7c3aed" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-22c55e" alt="license">
   <img src="https://img.shields.io/badge/GTK4-libadwaita-4a86cf" alt="GTK4 + libadwaita">
   <img src="https://img.shields.io/badge/made%20with-Rust-b7410e" alt="Rust">
