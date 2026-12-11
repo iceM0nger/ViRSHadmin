@@ -104,6 +104,8 @@ pub struct VmPage {
     g_pci: adw::PreferencesGroup,
     g_fs: adw::PreferencesGroup,
     dev_rows: RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>,
+    /// I/O graphs inside the disk drop-downs, by target (vda…)
+    disk_graphs: RefCell<Vec<(String, super::graph::Graph)>>,
 
     g_snaps: adw::PreferencesGroup,
     snap_rows: RefCell<Vec<adw::ActionRow>>,
@@ -356,6 +358,7 @@ impl VmPage {
             g_pci,
             g_fs,
             dev_rows: RefCell::new(Vec::new()),
+            disk_graphs: RefCell::new(Vec::new()),
             g_snaps,
             snap_rows: RefCell::new(Vec::new()),
             xml_view,
@@ -366,6 +369,11 @@ impl VmPage {
 
     pub fn name(&self) -> String {
         self.name.borrow().clone()
+    }
+
+    /// The shown VM's state, as of the last refresh.
+    pub fn state(&self) -> Option<VmState> {
+        self.state.get()
     }
 
     pub fn show_tab(&self, i: i32) {
@@ -387,6 +395,15 @@ impl VmPage {
             let app = app.clone();
             act.connect_activate(move |_, _| {
                 let name = app.vm.name();
+                // a disk mounted on this PC and the VM writing to it would wreck it
+                if matches!(a, Action::Start | Action::Resume) {
+                    let m = crate::vdisk::mounts_of(&name);
+                    if !m.is_empty() {
+                        let list = m.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ");
+                        app.error("Unmount its disks first", &anyhow::anyhow!("mounted on this PC: {list}. Unmount them on the Devices tab, then start the VM."));
+                        return;
+                    }
+                }
                 app.run(
                     move |b| b.action(&name, a),
                     move |app, r| match r {
@@ -496,6 +513,23 @@ impl VmPage {
     }
 
     /// Once a second: read the VM's counters in the background, then redraw Stats.
+    /// Each disk drop-down's I/O graph from the VM's per-disk rates.
+    fn update_disk_graphs(&self) {
+        let h = self.vmhist.borrow();
+        for (t, g) in self.disk_graphs.borrow().iter() {
+            match h.per_disk.iter().find(|d| d.0 == *t) {
+                Some((_, rd, wr)) => {
+                    g.set_value(&format!("R {}", super::info::rate(rd.last())), &format!("W {}", super::info::rate(wr.last())));
+                    g.set(vec![("Read", rd, super::graph::BLUE, true), ("Write", wr, super::graph::PINK, false)]);
+                }
+                None => {
+                    g.set_value("—", if h.last.as_ref().is_some_and(|r| r.active) { "waiting for the next reading" } else { "while the VM runs" });
+                    g.set(vec![("Read", &crate::hoststats::Ring::default(), super::graph::BLUE, true), ("Write", &crate::hoststats::Ring::default(), super::graph::PINK, false)]);
+                }
+            }
+        }
+    }
+
     pub fn tick_stats(&self, app: &Rc<App>) {
         let name = self.name();
         if name.is_empty() {
@@ -508,6 +542,7 @@ impl VmPage {
                 *self.stat_targets.borrow_mut() = None;
             }
             self.stats.update(&self.vmhist.borrow(), false, "");
+            self.update_disk_graphs();
             return;
         }
         // one at a time (a slow remote host shouldn't pile up requests)
@@ -543,6 +578,7 @@ impl VmPage {
                 };
                 vm.vmhist.borrow_mut().push(r, host_cpus);
                 vm.stats.update(&vm.vmhist.borrow(), running, &place);
+                vm.update_disk_graphs();
             },
         );
     }
@@ -734,6 +770,7 @@ impl VmPage {
         for (g, r) in self.dev_rows.borrow_mut().drain(..) {
             g.remove(&r);
         }
+        self.disk_graphs.borrow_mut().clear();
         let local = app.uri().contains(":///") || app.uri().starts_with("test:");
 
         let add_disk = icon_button("list-add-symbolic", "Add disk or CD/DVD");
@@ -751,6 +788,17 @@ impl VmPage {
                 "floppy" => "Floppy",
                 _ => "Disk",
             };
+            if d.device == "disk" {
+                let rm = icon_button("user-trash-symbolic", "Remove from VM (the image file is kept)");
+                let i = idx;
+                let app2 = app.clone();
+                rm.connect_clicked(move |_| app2.vm.edit(&app2, "Removed (image file kept)", move |r| domxml::remove_device(r, "disk", i)));
+                let io = super::disk_row::io_graph();
+                self.add_dev_row(&self.g_disks, super::disk_row::build(app, d, rm, &io));
+                self.disk_graphs.borrow_mut().push((d.target.clone(), io));
+                idx += 1;
+                continue;
+            }
             let src = if d.source.is_empty() { "Empty".to_string() } else { d.source.clone() };
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&format!("{kind} {}", d.target)).as_str())

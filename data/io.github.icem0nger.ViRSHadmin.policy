@@ -18,4 +18,15 @@
     <annotate key="org.freedesktop.policykit.exec.path">@BIN@</annotate>
     <annotate key="org.freedesktop.policykit.exec.argv1">--io-helper</annotate>
   </action>
+  <action id="io.github.icem0nger.ViRSHadmin.disk-tool">
+    <description>Work on a VM's disk image</description>
+    <message>ViRSHadmin asks for your password because this VM's disk image belongs to root. It's only used for what you just clicked: mount the disk in ~/mnt/virtual, check or repair it, or erase it.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@BIN@</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">--disk-tool</annotate>
+  </action>
 </policyconfig>

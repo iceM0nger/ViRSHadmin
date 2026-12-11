@@ -2,6 +2,7 @@
 
 pub mod banner;
 pub mod dialogs;
+pub mod disk_row;
 pub mod graph;
 pub mod hooks_view;
 pub mod icons;

@@ -38,6 +38,7 @@ manage your VMs from a phone or another PC.
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
 - **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…); **network cards** you can open to change the adapter, MAC and a fixed IP; **shared folders** between host and guest (virtiofs)
+- **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), plus a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
 - **Snapshots**: take, revert, delete
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
 - Delete a VM, optionally with its disk images
@@ -90,6 +91,33 @@ install its text once (`./setup.sh` offers it):
 ```sh
 sudo ./install.sh --policy
 ```
+
+## Disk tools
+
+Click a disk on a VM's **Devices** tab to open its tools. They use libguestfs, which opens the
+disk in a tiny helper VM, never in your PC's own kernel:
+
+```sh
+pala -S libguestfs
+```
+
+- **Mount** puts the disk's files in `~/mnt/virtual/<vm>-<disk>` (for example
+  `~/mnt/virtual/win_11-vdb`), with **Open folder** for your file manager. It mounts the guest's
+  system the way the guest does, or else its biggest file system. It's read-write while the VM is
+  off and read-only while it runs. While a disk is mounted here, the VM won't start, so the two
+  can't write to it at once.
+- **Check** reads only: the image file (`qemu-img check`) and every file system on it.
+- **Fix FS** repairs the image and its file systems: ext2/3/4, XFS and FAT fully, NTFS the basics
+  (then run `chkdsk /f` in Windows). Btrfs is only checked.
+- **Initialize** gives the disk a new, empty GPT or MBR partition table.
+- **Format** makes one partition over the whole disk with NTFS, ext4, XFS, Btrfs or FAT32, and an
+  optional label. NTFS and FAT partitions are marked so Windows sees them.
+- **Disk I/O**: a live read / write graph of that disk while the VM runs.
+
+Fix FS, Initialize and Format need the VM shut off. Initialize and Format only unlock once you
+type the disk's name (`vdb`). Take a snapshot first if the data matters. Images that belong to root
+(`/var/lib/libvirt/images`) need your password (pkexec), and `sudo ./install.sh --policy` makes the
+password window say why. Host disks passed to a VM are refused while they're mounted on your PC.
 
 ## Tray and starting with the desktop
 ViRSHadmin puts an icon in the system tray (KDE Plasma, and most other panels; on GNOME

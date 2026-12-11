@@ -22,6 +22,8 @@ pub struct Raw {
     /// summed over all disks / NICs; None when libvirt can't tell
     pub disk: Option<(u64, u64)>,
     pub net: Option<(u64, u64)>,
+    /// per disk: (target like "vda", bytes read, bytes written)
+    pub disks: Vec<(String, u64, u64)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -71,6 +73,8 @@ pub struct VmHistory {
     pub disk_w: Ring,
     pub net_rx: Ring,
     pub net_tx: Ring,
+    /// per disk: (target, read, write) in bytes per second
+    pub per_disk: Vec<(String, Ring, Ring)>,
     /// at least two samples, so rates exist
     pub ready: bool,
 }
@@ -110,6 +114,18 @@ impl VmHistory {
                 self.disk_w.push(rate(r.disk, p.disk, |x| x.1));
                 self.net_rx.push(rate(r.net, p.net, |x| x.0));
                 self.net_tx.push(rate(r.net, p.net, |x| x.1));
+                for (t, rd, wr) in &r.disks {
+                    let Some((_, prd, pwr)) = p.disks.iter().find(|d| d.0 == *t) else { continue };
+                    let i = match self.per_disk.iter().position(|d| d.0 == *t) {
+                        Some(i) => i,
+                        None => {
+                            self.per_disk.push((t.clone(), Ring::default(), Ring::default()));
+                            self.per_disk.len() - 1
+                        }
+                    };
+                    self.per_disk[i].1.push(delta(*rd, *prd) as f64 / dt);
+                    self.per_disk[i].2.push(delta(*wr, *pwr) as f64 / dt);
+                }
                 self.ready = true;
             }
         }
@@ -138,6 +154,7 @@ mod tests {
             mem: Some(MemStats::from_tags(&[(5, 4 << 20), (8, 3 << 20), (7, 4200000)])),
             disk: Some((disk, disk / 2)),
             net: Some((net, 0)),
+            disks: vec![("vda".into(), disk, disk / 2)],
         }
     }
 
@@ -156,6 +173,7 @@ mod tests {
         assert!((h.overhead.last() - 10.0).abs() < 0.01);
         assert_eq!(h.disk_r.last(), 10_000_000.0);
         assert_eq!(h.disk_w.last(), 5_000_000.0);
+        assert_eq!((h.per_disk[0].0.as_str(), h.per_disk[0].1.last(), h.per_disk[0].2.last()), ("vda", 10_000_000.0, 5_000_000.0));
         assert_eq!(h.net_rx.last(), 2_000.0);
         assert_eq!(h.guest_used.last(), (1u64 << 30) as f64);
         // VM restarted: counters went down, no negative spikes

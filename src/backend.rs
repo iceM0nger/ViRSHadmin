@@ -499,6 +499,7 @@ impl Backend {
             mem: None,
             disk: None,
             net: None,
+            disks: Vec::new(),
         };
         if !active {
             return Ok(r);
@@ -528,6 +529,7 @@ impl Backend {
             if let Ok(b) = d.block_stats(t) {
                 disk.0 += b.rd_bytes.max(0) as u64;
                 disk.1 += b.wr_bytes.max(0) as u64;
+                r.disks.push((t.to_string(), b.rd_bytes.max(0) as u64, b.wr_bytes.max(0) as u64));
                 any = true;
             }
         }

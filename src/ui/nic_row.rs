@@ -37,11 +37,11 @@ fn summary(n: &Nic, ip: Option<&str>) -> String {
     s
 }
 
-fn plain(r: &impl IsA<gtk::Widget>) {
+pub(super) fn plain(r: &impl IsA<gtk::Widget>) {
     r.add_css_class("has-ico");
 }
 
-fn mark_header(w: &gtk::Widget) {
+pub(super) fn mark_header(w: &gtk::Widget) {
     let mut c = w.first_child();
     while let Some(x) = c {
         if x.is::<adw::ActionRow>() {

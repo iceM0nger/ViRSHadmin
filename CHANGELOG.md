@@ -4,6 +4,14 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Disk tools on the Devices tab:** click a VM's disk to open its drop-down with **Mount** (on this PC, in `~/mnt/virtual/<vm>-<disk>`, with Open folder; read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (image and every file system, reads only), **Fix FS** (ext2/3/4, XFS, FAT; NTFS basics; Btrfs checked only), **Initialize** (new GPT or MBR table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32 with a label). Uses libguestfs (`pala -S libguestfs`), so guest disks never touch this PC's kernel. Writing needs the VM off; erasing needs you to type the disk's name. Root-owned images go through pkexec (`virshadmin --disk-tool`), with its own password-window text
+- **Disk I/O graph** at the bottom of every disk's drop-down: that disk's live read and write
+- A VM won't start while one of its disks is mounted on this PC
+
 ## [0.1.26] - 2026-12-11
 
 ### Added
@@ -248,6 +256,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.26...HEAD
 [0.1.26]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.26
 [0.1.25]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.25
 [0.1.24]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.24

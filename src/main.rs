@@ -2,6 +2,7 @@ mod backend;
 mod config;
 mod diskio;
 mod domxml;
+mod vdisk;
 mod hostdev;
 mod gpuengines;
 mod hooks;
@@ -57,6 +58,11 @@ fn parse_cli() -> Cli {
     // the read-only root helper for the Disks view (started by pkexec): no GTK, no config
     if std::env::args().nth(1).as_deref() == Some("--io-helper") {
         diskio::helper_main();
+    }
+    // the disk tool for VM images only root can open (started by pkexec)
+    if std::env::args().nth(1).as_deref() == Some("--disk-tool") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        vdisk::helper_main(&args);
     }
     let mut c = Cli { web_only: false, no_web: false, hidden: false, set_password: false, port: None, lan: false, uri: None };
     let mut args = std::env::args().skip(1);
