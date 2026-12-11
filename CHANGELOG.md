@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.5] - 2026-12-11
 
 ### Added
 - **Tray icon** with Show ViRSHadmin, Open web UI and Quit; a click shows or hides the window. The tooltip shows the web UI address
@@ -88,6 +88,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.5
 [0.1.0]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.2
