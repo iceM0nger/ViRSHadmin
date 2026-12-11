@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.22] - 2026-12-11
 
 ### Added
 - **USB passthrough picker:** the Devices tab's + now opens "Pass through a host device" with **PCI** and **USB** tabs. USB lists what `lsusb` shows (hubs left out), each with its name, ID, bus/device and speed, filterable. Devices already in the VM are marked "in this VM"
@@ -201,6 +201,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.22]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.22
 [0.1.21]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.21
 [0.1.20]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.20
 [0.1.10]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.10
