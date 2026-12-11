@@ -25,6 +25,7 @@ manage your VMs from a phone or another PC.
 - **Live graphs** of this PC on the Info tab: per-core load grouped by CCD (3D V-Cache marked) with temperatures and clocks, CPU, power (watts), memory, network, disks, temperatures, every GPU (NVIDIA via nvidia-smi: load, VRAM, watts, clocks, fan), every monitor (model, modes, refresh range, size), and every network interface with its addresses, the internet-facing one and your public IP marked
 - **Info** tab with everything about the host: board, CPU and its core groups (3D V-Cache CCD on X3D), RAM modules, huge pages, IOMMU/vfio, UEFI/Secure Boot/TPM support, pools and networks, with Copy as text
 - **Overview** of each VM in plain words: CPU pinning with the CCD it lands on, memory backing, UEFI/Secure Boot/TPM, Hyper-V options, every disk with its size and cache mode, NICs, passed-through PCI/USB devices by name with the host driver they're on, and the rest of the devices, with Copy as text
+- **Stats** for each running VM: live per-vCPU load (and which CCD it runs on), CPU, memory inside the guest and on the host, disk and network rates
 - VM list with live state, CPU % and memory, refreshed every 2 s
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card

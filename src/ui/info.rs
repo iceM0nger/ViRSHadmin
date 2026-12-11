@@ -268,7 +268,7 @@ pub fn widen(w: &gtk::Widget, max: i32) {
 }
 
 /// "12.3 MB/s"
-fn rate(bps: f64) -> String {
+pub fn rate(bps: f64) -> String {
     let units = ["B/s", "KB/s", "MB/s", "GB/s"];
     let mut v = bps;
     let mut u = 0;

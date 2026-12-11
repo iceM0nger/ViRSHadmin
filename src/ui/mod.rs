@@ -5,6 +5,7 @@ pub mod dialogs;
 pub mod graph;
 pub mod info;
 pub mod settings;
+pub mod stats;
 #[cfg(target_os = "linux")]
 pub mod tray;
 #[cfg(not(target_os = "linux"))]
@@ -833,6 +834,8 @@ pub fn build(application: &adw::Application) {
                 s.sample();
                 app.host_info.update_live(&s.hist);
                 app.vm.info.update_live(&s.hist);
+                drop(s);
+                app.vm.tick_stats(&app);
             }
             glib::ControlFlow::Continue
         });

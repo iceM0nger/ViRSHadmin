@@ -127,7 +127,7 @@ pub fn cpu_ranges(v: &[usize]) -> String {
 }
 
 /// Which CCD(s) a set of host CPUs is on, e.g. "CCD 0 · 3D V-Cache".
-fn which_ccd(cpus: &[usize], groups: &[CoreGroup]) -> String {
+pub fn which_ccd(cpus: &[usize], groups: &[CoreGroup]) -> String {
     if groups.len() < 2 || cpus.is_empty() {
         return String::new();
     }

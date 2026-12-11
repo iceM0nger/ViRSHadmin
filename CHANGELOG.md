@@ -4,6 +4,17 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Stats tab** with live graphs for the selected VM, updated every second, last 60 seconds:
+  - **vCPUs:** a tile per vCPU coloured by load, with the host CPUs they're running on and which CCD that is (3D V-Cache or higher clocks)
+  - **Processor:** guest load as a share of its vCPUs and of the whole host, plus how much QEMU's own emulator and I/O threads use
+  - **Memory:** what the guest uses inside (with the balloon driver), the QEMU process's memory on the host, and guest disk cache
+  - **Disks** read/write and **Network** down/up, summed over all disks and NICs
+
+  Shows "Not running" while the VM is off; the history starts over when it starts again
+
 ## [0.1.8] - 2026-12-11
 
 ### Added

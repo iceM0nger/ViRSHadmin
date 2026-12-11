@@ -241,18 +241,24 @@ pub struct CoreGrid {
     rows: RefCell<Vec<(gtk::Label, Vec<(gtk::DrawingArea, gtk::Label, Rc<RefCell<f64>>)>)>>,
     body: gtk::Box,
     shape: RefCell<Vec<usize>>,
+    /// tooltip prefix: "CPU 3", "vCPU 3"
+    tip: &'static str,
 }
 
 impl CoreGrid {
     pub fn new() -> CoreGrid {
+        CoreGrid::titled("Cores", "CPU")
+    }
+
+    pub fn titled(title: &str, tip: &'static str) -> CoreGrid {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "graph-card"]).build();
         let head = gtk::Box::builder().spacing(8).build();
         head.append(&gtk::Image::builder().icon_name("view-grid-symbolic").css_classes(["dim-label"]).build());
-        head.append(&gtk::Label::builder().label("Cores").css_classes(["heading"]).xalign(0.0).build());
+        head.append(&gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build());
         root.append(&head);
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         root.append(&body);
-        CoreGrid { root, rows: RefCell::default(), body, shape: RefCell::default() }
+        CoreGrid { root, rows: RefCell::default(), body, shape: RefCell::default(), tip }
     }
 
     /// `groups`: (header text, cpu numbers); `load` and `mhz` per CPU.
@@ -286,7 +292,7 @@ impl CoreGrid {
                         });
                     }
                     let num = gtk::Label::builder().css_classes(["tile-label", "numeric"]).valign(gtk::Align::Center).build();
-                    let ov = gtk::Overlay::builder().child(&area).tooltip_text(format!("CPU {cpu}")).build();
+                    let ov = gtk::Overlay::builder().child(&area).tooltip_text(format!("{} {cpu}", self.tip)).build();
                     ov.add_overlay(&num);
                     flow.insert(&ov, -1);
                     if let Some(c) = ov.parent() {

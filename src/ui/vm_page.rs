@@ -60,6 +60,12 @@ pub struct VmPage {
     state: Cell<Option<VmState>>,
 
     pub info: Rc<super::info::InfoView>,
+    stats: super::stats::StatsView,
+    vmhist: RefCell<crate::vmstats::VmHistory>,
+    /// disk targets and NIC devices of the running VM, read once per run
+    stat_targets: RefCell<Option<(Vec<String>, Vec<String>)>>,
+    /// a sample is in flight since…
+    stat_busy: Cell<Option<std::time::Instant>>,
     title: adw::WindowTitle,
     pill: gtk::Label,
     start_btn: gtk::Button,
@@ -280,6 +286,8 @@ impl VmPage {
         let xml_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         xml_box.append(&xml_scroll);
         xml_box.append(&xml_bar);
+        let stats = super::stats::StatsView::new();
+        stack.add_titled_with_icon(&stats.root, Some("stats"), "Stats", "utilities-system-monitor-symbolic");
         stack.add_titled_with_icon(&xml_box, Some("xml"), "XML", "text-x-generic-symbolic");
 
         let root = adw::ToolbarView::new();
@@ -303,6 +311,10 @@ impl VmPage {
             updating: Cell::new(false),
             state: Cell::new(None),
             info,
+            stats,
+            vmhist: RefCell::default(),
+            stat_targets: RefCell::default(),
+            stat_busy: Cell::new(None),
             title,
             pill,
             start_btn,
@@ -347,7 +359,7 @@ impl VmPage {
     }
 
     pub fn show_tab(&self, i: i32) {
-        let names = ["info", "overview", "hardware", "devices", "snapshots", "xml"];
+        let names = ["info", "overview", "hardware", "devices", "snapshots", "stats", "xml"];
         if let Some(n) = names.get((i - 1).max(0) as usize) {
             self.stack.set_visible_child_name(n);
         }
@@ -465,7 +477,63 @@ impl VmPage {
         *self.xml_root.borrow_mut() = None;
         self.state.set(None);
         self.ov_ip.set_subtitle("—");
+        *self.vmhist.borrow_mut() = Default::default();
+        *self.stat_targets.borrow_mut() = None;
+        self.stat_busy.set(None);
+        self.stats.update(&self.vmhist.borrow(), false, "");
         self.load(app);
+    }
+
+    /// Once a second: read the VM's counters in the background, then redraw Stats.
+    pub fn tick_stats(&self, app: &Rc<App>) {
+        let name = self.name();
+        if name.is_empty() {
+            return;
+        }
+        let active = app.summary(&name).is_some_and(|v| v.state.is_active());
+        if !active {
+            if self.vmhist.borrow().last.is_some() || self.stat_targets.borrow().is_some() {
+                *self.vmhist.borrow_mut() = Default::default();
+                *self.stat_targets.borrow_mut() = None;
+            }
+            self.stats.update(&self.vmhist.borrow(), false, "");
+            return;
+        }
+        // one at a time (a slow remote host shouldn't pile up requests)
+        if self.stat_busy.get().is_some_and(|t| t.elapsed().as_secs() < 5) {
+            return;
+        }
+        self.stat_busy.set(Some(std::time::Instant::now()));
+        let targets = self.stat_targets.borrow().clone();
+        app.run(
+            move |b| {
+                let t = targets.unwrap_or_else(|| b.vm_targets(&name));
+                let r = b.vm_sample(&name, &t.0, &t.1)?;
+                Ok((name, t, r))
+            },
+            |app, res| {
+                let vm = &app.vm;
+                vm.stat_busy.set(None);
+                let Ok((name, t, r)) = res else { return };
+                if name != vm.name() {
+                    return;
+                }
+                let running = r.active;
+                *vm.stat_targets.borrow_mut() = running.then_some(t);
+                let host_cpus = app.host.borrow().as_ref().map(|h| h.cpus as usize).unwrap_or(1);
+                let local = crate::hostinfo::is_local_uri(&app.uri());
+                let place = if local && !r.vcpu_host.is_empty() {
+                    let cpus: Vec<usize> = r.vcpu_host.iter().filter(|c| **c >= 0).map(|c| *c as usize).collect();
+                    let groups = app.sampler.borrow().hist.groups.clone();
+                    let ccd = crate::vminfo::which_ccd(&cpus, &groups);
+                    format!("running on host CPUs {}{}", crate::vminfo::cpu_ranges(&cpus), if ccd.is_empty() { String::new() } else { format!(" · {ccd}") })
+                } else {
+                    String::new()
+                };
+                vm.vmhist.borrow_mut().push(r, host_cpus);
+                vm.stats.update(&vm.vmhist.borrow(), running, &place);
+            },
+        );
     }
 
     /// (Re)load config, snapshots and IPs for the current VM.

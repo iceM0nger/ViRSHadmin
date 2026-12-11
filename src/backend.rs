@@ -334,6 +334,87 @@ impl Backend {
         Ok(true)
     }
 
+    /// Disk targets and host-side NIC devices of a running VM (for vm_sample).
+    pub fn vm_targets(&self, name: &str) -> (Vec<String>, Vec<String>) {
+        let mut out = (Vec::new(), Vec::new());
+        let Ok(d) = self.dom(name) else { return out };
+        let Ok(x) = d.xml_desc(0) else { return out };
+        let Ok(root) = domxml::parse(&x) else { return out };
+        let Some(devs) = root.get_child("devices") else { return out };
+        for e in devs.children.iter().filter_map(|n| n.as_element()) {
+            let dev = e.get_child("target").and_then(|t| t.attributes.get("dev")).cloned();
+            match (e.name.as_str(), dev) {
+                ("disk", Some(t)) if e.attributes.get("device").map(|s| s.as_str()) != Some("cdrom") => out.0.push(t),
+                ("interface", Some(t)) => out.1.push(t),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// One reading of a VM's counters for the Stats tab.
+    pub fn vm_sample(&self, name: &str, disks: &[String], nics: &[String]) -> Result<crate::vmstats::Raw> {
+        let d = self.dom(name)?;
+        let at = std::time::Instant::now();
+        let info = d.info().map_err(e)?;
+        let active = d.is_active().unwrap_or(false);
+        let mut r = crate::vmstats::Raw {
+            at,
+            active,
+            cpu_ns: info.cpu_time,
+            vcpu_ns: Vec::new(),
+            vcpu_host: Vec::new(),
+            mem_max_kib: info.max_mem,
+            mem_cur_kib: info.memory,
+            mem: None,
+            disk: None,
+            net: None,
+        };
+        if !active {
+            return Ok(r);
+        }
+        // per-vCPU times (not wrapped by the virt crate)
+        let n = info.nr_virt_cpu as usize;
+        if n > 0 {
+            let mut v: Vec<sys::virVcpuInfo> = vec![sys::virVcpuInfo { number: 0, state: 0, cpuTime: 0, cpu: -1 }; n];
+            // SAFETY: the buffer holds n entries; no cpumaps requested
+            let got = unsafe { sys::virDomainGetVcpus(d.as_ptr(), v.as_mut_ptr(), n as i32, std::ptr::null_mut(), 0) };
+            if got > 0 {
+                for x in &v[..got as usize] {
+                    r.vcpu_ns.push(x.cpuTime);
+                    r.vcpu_host.push(x.cpu);
+                }
+            }
+        }
+        if let Ok(m) = d.memory_stats(0) {
+            let tags: Vec<(u32, u64)> = m.iter().map(|s| (s.tag, s.val)).collect();
+            if !tags.is_empty() {
+                r.mem = Some(crate::vmstats::MemStats::from_tags(&tags));
+            }
+        }
+        let mut disk = (0u64, 0u64);
+        let mut any = false;
+        for t in disks {
+            if let Ok(b) = d.block_stats(t) {
+                disk.0 += b.rd_bytes.max(0) as u64;
+                disk.1 += b.wr_bytes.max(0) as u64;
+                any = true;
+            }
+        }
+        r.disk = any.then_some(disk);
+        let mut net = (0u64, 0u64);
+        let mut any = false;
+        for t in nics {
+            if let Ok(s) = d.interface_stats(t) {
+                net.0 += s.rx_bytes.max(0) as u64;
+                net.1 += s.tx_bytes.max(0) as u64;
+                any = true;
+            }
+        }
+        r.net = any.then_some(net);
+        Ok(r)
+    }
+
     /// Live facts for the Overview tab (all best effort).
     pub fn vm_live(&self, name: &str, xml_inactive: &str) -> crate::vminfo::Live {
         let mut l = crate::vminfo::Live::default();
