@@ -309,12 +309,32 @@ impl App {
     }
 
     /// Read host facts for both Info views (VM tab and host page).
+    /// Ask the internet which address it sees us as, off the main thread.
+    pub fn lookup_public_ip(self: &Rc<Self>) {
+        let known = self.sampler.borrow().hist.public_ip.clone();
+        for v in [&self.host_info, &self.vm.info] {
+            v.set_public_ip(known.as_deref(), true);
+        }
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let ip = gtk::gio::spawn_blocking(crate::hoststats::lookup_public_ip).await.ok().flatten();
+            let ip = ip.or(known);
+            app.sampler.borrow_mut().hist.public_ip = ip.clone();
+            for v in [&app.host_info, &app.vm.info] {
+                v.set_public_ip(ip.as_deref(), false);
+            }
+        });
+    }
+
     pub fn load_host_info(self: &Rc<Self>) {
         self.host_info.set_loading();
         self.vm.info.set_loading();
         let local = crate::hostinfo::is_local_uri(&self.uri());
         self.host_info.set_live(local);
         self.vm.info.set_live(local);
+        if local {
+            self.lookup_public_ip();
+        }
         self.run(
             |b| b.host_report(),
             |app, r| match r {

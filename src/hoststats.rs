@@ -41,6 +41,39 @@ pub struct Temp {
     pub hist: Ring,
 }
 
+/// One IP address on an interface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Addr {
+    pub ip: String,
+    pub prefix: u8,
+    pub v6: bool,
+    /// reachable from the internet (not private, CGNAT, link-local or ULA)
+    pub public: bool,
+}
+
+/// One network interface, with its traffic.
+#[derive(Clone, Debug, Default)]
+pub struct Iface {
+    pub name: String,
+    /// "Ethernet", "Wi-Fi", "Bridge", "VM NIC (tap)", "VPN / tunnel", "Virtual"
+    pub kind: &'static str,
+    /// "up", "down", "unknown"…
+    pub state: String,
+    pub mac: String,
+    pub mtu: u32,
+    /// link speed in Mb/s when known
+    pub speed: Option<u32>,
+    /// bridge it's plugged into (vnetN → virbr0)
+    pub master: Option<String>,
+    pub addrs: Vec<Addr>,
+    /// carries the default route: the way out to the internet
+    pub default_route: bool,
+    pub rx: Ring,
+    pub tx: Ring,
+    pub rx_total: u64,
+    pub tx_total: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Gpu {
     pub name: String,
@@ -72,6 +105,16 @@ pub struct History {
     pub disk_w: Ring,
     pub temps: Vec<Temp>,
     pub gpus: Vec<Gpu>,
+    /// CPU package and core power in watts (RAPL), and energy used since start in Wh
+    pub power_pkg: Ring,
+    pub power_core: Ring,
+    pub energy_wh: f64,
+    /// RAPL exists but this user can't read it (root-only on some distros)
+    pub power_denied: bool,
+    /// every interface but loopback, internet-facing first
+    pub ifaces: Vec<Iface>,
+    /// the address the internet sees (looked up in the background)
+    pub public_ip: Option<String>,
     /// at least one sample was taken
     pub ready: bool,
 }
@@ -80,6 +123,9 @@ pub struct History {
 pub struct Sampler {
     cpu: Vec<(u64, u64)>,
     net: Option<(u64, u64)>,
+    ifnet: std::collections::HashMap<String, (u64, u64)>,
+    rapl: Vec<Option<u64>>,
+    ticks: u64,
     disk: Option<(u64, u64)>,
     at: Option<Instant>,
     pub hist: History,
@@ -131,6 +177,32 @@ impl Sampler {
         }
 
         if let Ok(d) = fs::read_to_string("/proc/net/dev") {
+            // every interface: details every 5 s (or when the set changes), traffic every second
+            let counters = parse_net_all(&d);
+            let names: Vec<&str> = counters.iter().map(|c| c.0.as_str()).collect();
+            let known: Vec<&str> = h.ifaces.iter().map(|i| i.name.as_str()).collect();
+            if self.ticks % 5 == 0 || names.iter().any(|n| !known.contains(n)) || known.len() != names.len() {
+                let mut fresh = read_ifaces(&names);
+                for f in &mut fresh {
+                    if let Some(old) = h.ifaces.iter().find(|o| o.name == f.name) {
+                        f.rx = old.rx.clone();
+                        f.tx = old.tx.clone();
+                    }
+                }
+                h.ifaces = fresh;
+            }
+            for (name, rx, tx) in &counters {
+                if let Some(i) = h.ifaces.iter_mut().find(|i| &i.name == name) {
+                    if let (Some(p), false) = (self.ifnet.get(name), first) {
+                        i.rx.push(rx.saturating_sub(p.0) as f64 / secs);
+                        i.tx.push(tx.saturating_sub(p.1) as f64 / secs);
+                    }
+                    i.rx_total = *rx;
+                    i.tx_total = *tx;
+                }
+                self.ifnet.insert(name.clone(), (*rx, *tx));
+            }
+            self.ticks += 1;
             let cur = parse_net(&d, |i| Path::new(&format!("/sys/class/net/{i}/device")).exists());
             if let (Some(p), false) = (self.net, first) {
                 h.net_rx.push(cur.0.saturating_sub(p.0) as f64 / secs);
@@ -147,6 +219,28 @@ impl Sampler {
                 h.disk_w.push(cur.1.saturating_sub(p.1) as f64 * 512.0 / secs);
             }
             self.disk = Some(cur);
+        }
+
+        // power: RAPL counts energy in µJ and wraps at max_energy_range_uj
+        let zones = rapl_zones(Path::new("/sys/class/powercap"));
+        h.power_denied = zones.iter().any(|z| z.2.is_none());
+        if self.rapl.len() != zones.len() {
+            self.rapl = vec![None; zones.len()];
+        }
+        for (i, (name, max, now)) in zones.iter().enumerate() {
+            let (Some(now), Some(prev)) = (*now, self.rapl[i]) else {
+                self.rapl[i] = *now;
+                continue;
+            };
+            let used = if now >= prev { now - prev } else { now + max.saturating_sub(prev) };
+            let watts = used as f64 / 1e6 / secs;
+            if name.starts_with("package") {
+                h.power_pkg.push(watts);
+                h.energy_wh += used as f64 / 1e6 / 3600.0;
+            } else if name == "core" {
+                h.power_core.push(watts);
+            }
+            self.rapl[i] = Some(now);
         }
 
         let (temps, ccd) = read_temps(Path::new("/sys/class/hwmon"));
@@ -228,6 +322,177 @@ pub fn parse_net(s: &str, is_phys: impl Fn(&str) -> bool) -> (u64, u64) {
             Some((*v.first()?, *v.get(8)?))
         })
         .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+}
+
+/// RAPL zones: (name, wrap value, energy now in µJ or None when unreadable).
+/// Only the first package and its core zone, so multi-socket boxes don't double up.
+fn rapl_zones(dir: &Path) -> Vec<(String, u64, Option<u64>)> {
+    let mut out = Vec::new();
+    for z in ["intel-rapl:0", "intel-rapl:0:0"] {
+        let d = dir.join(z);
+        let Some(name) = read(d.join("name")) else { continue };
+        let max = read(d.join("max_energy_range_uj")).and_then(|v| v.parse().ok()).unwrap_or(u64::MAX);
+        out.push((name, max, read(d.join("energy_uj")).and_then(|v| v.parse().ok())));
+    }
+    out
+}
+
+/// (name, received, sent) for every interface but loopback.
+pub fn parse_net_all(s: &str) -> Vec<(String, u64, u64)> {
+    s.lines()
+        .skip(2)
+        .filter_map(|l| {
+            let (name, rest) = l.split_once(':')?;
+            let name = name.trim();
+            if name == "lo" {
+                return None;
+            }
+            let v: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            Some((name.to_string(), *v.first()?, *v.get(8)?))
+        })
+        .collect()
+}
+
+/// Is this address one the internet can reach?
+pub fn is_public(ip: &str) -> bool {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => {
+            let o = a.octets();
+            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_unspecified() || a.is_broadcast()
+                // carrier-grade NAT 100.64.0.0/10
+                || (o[0] == 100 && (64..128).contains(&o[1])))
+        }
+        Ok(std::net::IpAddr::V6(a)) => {
+            let s = a.segments()[0];
+            // global unicast is 2000::/3; fe80 link-local and fc00::/7 ULA aren't
+            (0x2000..0x4000).contains(&s)
+        }
+        Err(_) => false,
+    }
+}
+
+/// Interfaces named in the default routes (/proc/net/route, /proc/net/ipv6_route).
+fn default_route_ifaces() -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(r) = fs::read_to_string("/proc/net/route") {
+        v.extend(parse_default_v4(&r));
+    }
+    if let Ok(r) = fs::read_to_string("/proc/net/ipv6_route") {
+        for l in r.lines() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() >= 10 && f[0] == "00000000000000000000000000000000" && f[1] == "00" && f[9] != "lo" && !v.contains(&f[9].to_string()) {
+                v.push(f[9].to_string());
+            }
+        }
+    }
+    v
+}
+
+pub fn parse_default_v4(route: &str) -> Vec<String> {
+    route
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() > 7 && f[1] == "00000000" && f[7] == "00000000").then(|| f[0].to_string())
+        })
+        .collect()
+}
+
+/// Details of the named interfaces; the one with the default route first.
+fn read_ifaces(names: &[&str]) -> Vec<Iface> {
+    let addrs = read_addrs();
+    let defaults = default_route_ifaces();
+    let mut v: Vec<Iface> = names
+        .iter()
+        .map(|&name| {
+            let d = Path::new("/sys/class/net").join(name);
+            let has = |f: &str| d.join(f).exists();
+            let kind = if has("wireless") || has("phy80211") {
+                "Wi-Fi"
+            } else if has("bridge") {
+                "Bridge"
+            } else if has("tun_flags") {
+                if name.starts_with("vnet") || name.starts_with("tap") { "VM NIC (tap)" } else { "VPN / tunnel" }
+            } else if name.starts_with("vnet") || name.starts_with("macvtap") {
+                "VM NIC (tap)"
+            } else if name.starts_with("wg") || name.starts_with("tailscale") || name.starts_with("zt") {
+                "VPN / tunnel"
+            } else if has("device") {
+                "Ethernet"
+            } else {
+                "Virtual"
+            };
+            Iface {
+                name: name.to_string(),
+                kind,
+                state: read(d.join("operstate")).unwrap_or_default(),
+                mac: read(d.join("address")).unwrap_or_default(),
+                mtu: read(d.join("mtu")).and_then(|v| v.parse().ok()).unwrap_or(0),
+                speed: read(d.join("speed")).and_then(|v| v.parse::<i64>().ok()).filter(|v| *v > 0).map(|v| v as u32),
+                master: fs::read_link(d.join("master")).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+                addrs: addrs.iter().filter(|a| a.0 == name).map(|a| a.1.clone()).collect(),
+                default_route: defaults.iter().any(|d| d == name),
+                ..Default::default()
+            }
+        })
+        .collect();
+    // internet-facing first, then up before down, physical before virtual
+    let rank = |i: &Iface| {
+        let k = ["Ethernet", "Wi-Fi", "VPN / tunnel", "Bridge", "VM NIC (tap)", "Virtual"].iter().position(|k| *k == i.kind).unwrap_or(9);
+        (!i.default_route, i.state != "up" && i.addrs.is_empty(), k, i.name.clone())
+    };
+    v.sort_by_key(rank);
+    v
+}
+
+/// (interface, address) from `ip -j addr`; empty when iproute2 isn't there.
+fn read_addrs() -> Vec<(String, Addr)> {
+    let Ok(out) = std::process::Command::new("ip").args(["-j", "addr", "show"]).output() else { return Vec::new() };
+    parse_ip_json(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_ip_json(s: &str) -> Vec<(String, Addr)> {
+    let Ok(serde_json::Value::Array(links)) = serde_json::from_str::<serde_json::Value>(s) else { return Vec::new() };
+    let mut v = Vec::new();
+    for l in links {
+        let name = l["ifname"].as_str().unwrap_or_default().to_string();
+        for a in l["addr_info"].as_array().into_iter().flatten() {
+            let Some(ip) = a["local"].as_str() else { continue };
+            let v6 = a["family"].as_str() == Some("inet6");
+            v.push((
+                name.clone(),
+                Addr { ip: ip.to_string(), prefix: a["prefixlen"].as_u64().unwrap_or(0) as u8, v6, public: is_public(ip) },
+            ));
+        }
+    }
+    v
+}
+
+/// The address the internet sees, asked from a "what's my IP" service over
+/// plain HTTP (the answer is just the address). None when offline.
+pub fn lookup_public_ip() -> Option<String> {
+    use std::io::{Read, Write};
+    use std::net::{TcpStream, ToSocketAddrs};
+    use std::time::Duration;
+    for host in ["api.ipify.org", "ipv4.icanhazip.com"] {
+        let Some(addr) = (host, 80).to_socket_addrs().ok().and_then(|mut a| a.next()) else { continue };
+        let Ok(mut c) = TcpStream::connect_timeout(&addr, Duration::from_secs(4)) else { continue };
+        let _ = c.set_read_timeout(Some(Duration::from_secs(4)));
+        let req = format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: ViRSHadmin\r\nConnection: close\r\n\r\n");
+        if c.write_all(req.as_bytes()).is_err() {
+            continue;
+        }
+        let mut buf = String::new();
+        let _ = c.take(4096).read_to_string(&mut buf);
+        if let Some(body) = buf.split("\r\n\r\n").nth(1) {
+            let ip = body.trim();
+            if ip.parse::<std::net::IpAddr>().is_ok() {
+                return Some(ip.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// Sectors read and written summed over whole disks (`is_disk`), not partitions.
@@ -397,6 +662,26 @@ mod tests {
         assert_eq!(parse_net(n, |i| i.starts_with("enp")), (1000, 300));
         let d = "   8 0 sda 10 0 100 0 5 0 50 0 0 0 0\n   8 1 sda1 10 0 99 0 5 0 49 0 0 0 0\n";
         assert_eq!(parse_disk(d, |x| x == "sda"), (100, 50));
+    }
+
+    #[test]
+    fn interfaces_and_addresses() {
+        assert!(is_public("8.8.8.8"));
+        assert!(!is_public("10.10.1.5"));
+        assert!(!is_public("192.168.122.1"));
+        assert!(!is_public("100.72.1.1"));
+        assert!(is_public("2a02:1810::1"));
+        assert!(!is_public("fe80::1"));
+        assert!(!is_public("fd00::1"));
+        let route = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\nenp9s0\t00000000\t01010A0A\t0003\t0\t0\t100\t00000000\nenp9s0\t00010A0A\t00000000\t0001\t0\t0\t100\t00FFFFFF\n";
+        assert_eq!(parse_default_v4(route), vec!["enp9s0".to_string()]);
+        let j = r#"[{"ifname":"enp9s0","addr_info":[{"family":"inet","local":"10.10.1.5","prefixlen":24},{"family":"inet6","local":"fe80::1","prefixlen":64}]}]"#;
+        let a = parse_ip_json(j);
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].1, Addr { ip: "10.10.1.5".into(), prefix: 24, v6: false, public: false });
+        assert!(a[1].1.v6);
+        let n = "h1\nh2\n    lo: 1 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0\nvirbr0: 7 0 0 0 0 0 0 0 9 0 0 0 0 0 0 0\n";
+        assert_eq!(parse_net_all(n), vec![("virbr0".to_string(), 7, 9)]);
     }
 
     #[test]

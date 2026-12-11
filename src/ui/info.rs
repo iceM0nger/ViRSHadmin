@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use super::graph::{self, CoreGrid, Graph, Scale};
+use super::graph::{self, CoreGrid, Graph, IfaceList, Scale};
 use crate::hostinfo::{self, Section};
 use crate::hoststats::History;
 
@@ -30,6 +30,8 @@ struct Live {
     disk: Graph,
     temp: Graph,
     gpu: Graph,
+    power: Graph,
+    ifaces: IfaceList,
 }
 
 impl Live {
@@ -47,6 +49,8 @@ impl Live {
             disk: Graph::new("Disks", "drive-harddisk-symbolic", Scale::Auto { min: 1024.0 * 1024.0 }),
             temp: Graph::new("Temperatures", "weather-clear-symbolic", Scale::Range { span: 20.0 }),
             gpu: Graph::new("Graphics", "video-display-symbolic", Scale::Fixed(100.0)),
+            power: Graph::new("Power", "battery-full-charged-symbolic", Scale::Auto { min: 50.0 }),
+            ifaces: IfaceList::new(),
             group,
         };
         // two cards per row when there's room, one when narrow
@@ -58,7 +62,7 @@ impl Live {
             .column_spacing(12)
             .row_spacing(12)
             .build();
-        for w in [&l.cpu.root, &l.mem.root, &l.net.root, &l.disk.root, &l.temp.root, &l.gpu.root] {
+        for w in [&l.cpu.root, &l.power.root, &l.mem.root, &l.temp.root, &l.net.root, &l.disk.root, &l.gpu.root] {
             w.set_width_request(280);
             flow.insert(w, -1);
         }
@@ -71,6 +75,7 @@ impl Live {
         let col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
         col.append(&l.cores.root);
         col.append(&flow);
+        col.append(&l.ifaces.root);
         l.group.add(&col);
         l
     }
@@ -136,6 +141,23 @@ impl Live {
             self.temp.set_value(&format!("{:.0} °C", hot.hist.last()), &format!("hottest: {} · {others}", hot.label));
         }
         self.temp.set(h.temps.iter().enumerate().map(|(i, t)| (t.label.as_str(), &t.hist, graph::PALETTE[i % graph::PALETTE.len()], false)).collect());
+
+        // power (CPU package from RAPL; the rest of the PC has no meter)
+        let have_power = !h.power_pkg.0.is_empty();
+        self.power.root.set_visible(have_power || h.power_denied);
+        if have_power {
+            let core = if h.power_core.0.is_empty() { String::new() } else { format!("cores {:.0} W · ", h.power_core.last()) };
+            self.power.set_value(&format!("{:.0} W", h.power_pkg.last()), &format!("CPU package · {core}{:.1} Wh since start", h.energy_wh));
+            let mut s = vec![("Package", &h.power_pkg, graph::AMBER, true)];
+            if !h.power_core.0.is_empty() {
+                s.push(("Cores", &h.power_core, graph::RED, false));
+            }
+            self.power.set(s);
+        } else if h.power_denied {
+            self.power.set_value("—", "CPU power meter is root-only here: sudo chmod o+r /sys/class/powercap/intel-rapl:0/energy_uj");
+        }
+
+        self.ifaces.set(&h.ifaces, h.public_ip.as_deref(), rate);
 
         // GPUs the host can see (a passed-through card belongs to its VM)
         self.gpu.root.set_visible(!h.gpus.is_empty());
@@ -216,6 +238,11 @@ impl InfoView {
     /// Show or hide the live graphs (only for the PC this runs on).
     pub fn set_live(&self, on: bool) {
         self.live.group.set_visible(on);
+    }
+
+    /// Public IP lookup state, shown in the interfaces header.
+    pub fn set_public_ip(&self, ip: Option<&str>, looking: bool) {
+        self.live.ifaces.set_public(ip, looking);
     }
 
     /// New samples: redraw if this view is on screen.

@@ -16,6 +16,14 @@ All notable changes to ViRSHadmin are listed here. The format follows
   - **Temperatures:** CPU, GPU, RAM, NVMe
   - **Graphics:** load and VRAM of the GPUs the host can see (a passed-through GPU belongs to its VM)
 
+  - **Power:** CPU package and core watts from the processor's own meter (RAPL), plus energy used since start. The rest of the PC has no meter, so wall power needs a plug-in one
+  - **Network interfaces:** every interface (Ethernet, Wi-Fi, VPN, bridges, VM taps), each with:
+    - state, addresses (public ones marked "external"), MAC, link speed, MTU and total traffic
+    - a live down/up sparkline
+    - the bridge it's plugged into
+
+    The interface with the default route gets an **INTERNET** badge. The **public IP** (looked up from api.ipify.org when Info loads) shows in the card header, with a "NAT" note when the PC sits behind a router
+
   Remote connections don't show the graphs
 
 ### Fixed

@@ -37,6 +37,8 @@ pub enum Scale {
 struct Data {
     series: Vec<(Ring, Rgb, bool)>,
     scale: Scale,
+    /// sparkline: no grid, smaller dot
+    mini: bool,
 }
 
 /// One card: title, legend, big current value, and the chart.
@@ -67,7 +69,7 @@ impl Graph {
         vals.append(&detail);
         root.append(&vals);
         root.append(&area);
-        let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale }));
+        let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale, mini: false }));
         {
             let data = data.clone();
             area.set_draw_func(move |a, cr, w, h| {
@@ -160,9 +162,10 @@ fn draw_chart(a: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, d: &Dat
     let step = w / (HISTORY - 1) as f64;
 
     // grid
+    let grid_alpha = if d.mini { 0.0 } else { 0.10 };
     cr.set_line_width(1.0);
     cr.set_dash(&[2.0, 4.0], 0.0);
-    cr.set_source_rgba(fr, fgc, fb, 0.10);
+    cr.set_source_rgba(fr, fgc, fb, grid_alpha);
     for i in 0..=3 {
         let gy = (top + (bottom - top) * i as f64 / 3.0).round() + 0.5;
         cr.move_to(0.0, gy);
@@ -206,11 +209,12 @@ fn draw_chart(a: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, d: &Dat
         cr.stroke()?;
         // glowing dot on the newest value
         let (lx, ly) = pts[n - 1];
+        let k = if d.mini { 0.6 } else { 1.0 };
         cr.set_source_rgba(*r, *g, *b, 0.25);
-        cr.arc(lx - 4.0, ly, 6.0, 0.0, std::f64::consts::TAU);
+        cr.arc(lx - 4.0 * k, ly, 6.0 * k, 0.0, std::f64::consts::TAU);
         cr.fill()?;
         cr.set_source_rgb(*r, *g, *b);
-        cr.arc(lx - 4.0, ly, 3.0, 0.0, std::f64::consts::TAU);
+        cr.arc(lx - 4.0 * k, ly, 3.0 * k, 0.0, std::f64::consts::TAU);
         cr.fill()?;
     }
     Ok(())
@@ -338,7 +342,152 @@ fn draw_tile(a: &gtk::DrawingArea, cr: &cairo::Context, w: f64, h: f64, load: f6
     Ok(())
 }
 
+/// A tiny chart for one interface's down/up traffic.
+fn sparkline() -> (gtk::DrawingArea, Rc<RefCell<Data>>) {
+    let area = gtk::DrawingArea::builder().content_width(150).content_height(34).valign(gtk::Align::Center).build();
+    let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale: Scale::Auto { min: 2048.0 }, mini: true }));
+    let d = data.clone();
+    area.set_draw_func(move |a, cr, w, h| {
+        let _ = draw_chart(a, cr, w as f64, h as f64, &d.borrow());
+    });
+    (area, data)
+}
+
+struct IfaceRow {
+    name: String,
+    title: gtk::Label,
+    addrs: gtk::Label,
+    extra: gtk::Label,
+    dot: gtk::Label,
+    rates: gtk::Label,
+    spark: gtk::DrawingArea,
+    data: Rc<RefCell<Data>>,
+}
+
+/// Every network interface: state, addresses, live traffic; the
+/// internet-facing one marked, with the public IP in the header.
+pub struct IfaceList {
+    pub root: gtk::Box,
+    list: gtk::ListBox,
+    public: gtk::Label,
+    rows: RefCell<Vec<IfaceRow>>,
+}
+
+impl IfaceList {
+    pub fn new() -> IfaceList {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+        let head = gtk::Box::builder().spacing(8).margin_start(4).build();
+        head.append(&gtk::Image::builder().icon_name("network-wired-symbolic").css_classes(["dim-label"]).build());
+        head.append(&gtk::Label::builder().label("Network interfaces").css_classes(["heading"]).xalign(0.0).hexpand(true).build());
+        let public = gtk::Label::builder()
+            .use_markup(true)
+            .selectable(true)
+            .css_classes(["public-ip"])
+            .tooltip_text("The address the internet sees, from api.ipify.org (looked up when Info loads or you press Read again)")
+            .build();
+        head.append(&public);
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        root.append(&head);
+        root.append(&list);
+        IfaceList { root, list, public, rows: RefCell::default() }
+    }
+
+    pub fn set_public(&self, ip: Option<&str>, looking: bool) {
+        match (ip, looking) {
+            (Some(ip), _) => self.public.set_markup(&format!("🌐 Public IP <b>{}</b>", gtk::glib::markup_escape_text(ip))),
+            (None, true) => self.public.set_markup("<span alpha='60%'>🌐 looking up public IP…</span>"),
+            (None, false) => self.public.set_markup("<span alpha='60%'>🌐 public IP unknown (offline?)</span>"),
+        }
+    }
+
+    pub fn set(&self, ifaces: &[crate::hoststats::Iface], public_ip: Option<&str>, rate: fn(f64) -> String) {
+        let names: Vec<&str> = ifaces.iter().map(|i| i.name.as_str()).collect();
+        let same = self.rows.borrow().iter().map(|r| r.name.as_str()).eq(names.iter().copied());
+        if !same {
+            self.list.remove_all();
+            let mut rows = Vec::new();
+            for i in ifaces {
+                let dot = gtk::Label::builder().use_markup(true).valign(gtk::Align::Start).margin_top(2).build();
+                let title = gtk::Label::builder().use_markup(true).xalign(0.0).wrap(true).build();
+                let addrs = gtk::Label::builder().use_markup(true).xalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).build();
+                let extra = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["dim-label", "caption"]).build();
+                let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).hexpand(true).build();
+                text.append(&title);
+                text.append(&addrs);
+                text.append(&extra);
+                let rates = gtk::Label::builder().use_markup(true).xalign(1.0).css_classes(["numeric", "caption"]).width_chars(13).build();
+                let (spark, data) = sparkline();
+                let right = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).valign(gtk::Align::Center).build();
+                right.append(&spark);
+                right.append(&rates);
+                let b = gtk::Box::builder().spacing(10).margin_top(10).margin_bottom(10).margin_start(12).margin_end(12).build();
+                b.append(&dot);
+                b.append(&text);
+                b.append(&right);
+                let row = gtk::ListBoxRow::builder().child(&b).activatable(false).focusable(false).build();
+                self.list.append(&row);
+                rows.push(IfaceRow { name: i.name.clone(), title, addrs, extra, dot, rates, spark, data });
+            }
+            *self.rows.borrow_mut() = rows;
+        }
+        let esc = |s: &str| gtk::glib::markup_escape_text(s).to_string();
+        for (i, r) in ifaces.iter().zip(self.rows.borrow().iter()) {
+            let up = i.state == "up" || (i.state == "unknown" && !i.addrs.is_empty());
+            r.dot.set_markup(if up { "<span foreground='#22c55e'>●</span>" } else { "<span alpha='35%'>●</span>" });
+            let mut t = format!("<b>{}</b>  <span alpha='60%' size='small'>{}</span>", esc(&i.name), i.kind);
+            if i.default_route {
+                t.push_str("  <span background='#16a34a' foreground='white' weight='bold' size='small'> INTERNET </span>");
+            }
+            if let Some(m) = &i.master {
+                t.push_str(&format!("  <span alpha='60%' size='small'>→ {}</span>", esc(m)));
+            }
+            if !up {
+                t.push_str("  <span alpha='50%' size='small'>down</span>");
+            }
+            r.title.set_markup(&t);
+            let addrs: Vec<String> = i
+                .addrs
+                .iter()
+                .map(|a| {
+                    let ip = format!("{}/{}", esc(&a.ip), a.prefix);
+                    let ip = if a.v6 { format!("<span alpha='70%' size='small'>{ip}</span>") } else { ip };
+                    let is_ext = public_ip == Some(a.ip.as_str());
+                    if a.public || is_ext {
+                        format!("{ip} <span foreground='#16a34a' weight='bold' size='small'>external</span>")
+                    } else {
+                        ip
+                    }
+                })
+                .collect();
+            let mut addr_line = if addrs.is_empty() { "<span alpha='50%'>no address</span>".to_string() } else { addrs.join("   ") };
+            // behind a router: the internet sees the public IP, not ours
+            if i.default_route && !i.addrs.iter().any(|a| a.public || public_ip == Some(a.ip.as_str())) {
+                if let Some(p) = public_ip {
+                    addr_line.push_str(&format!("   <span foreground='#16a34a' size='small'>→ internet sees <b>{}</b> (NAT)</span>", esc(p)));
+                }
+            }
+            r.addrs.set_markup(&addr_line);
+            let mut extra = Vec::new();
+            if !i.mac.is_empty() && i.mac != "00:00:00:00:00:00" {
+                extra.push(i.mac.clone());
+            }
+            if let Some(s) = i.speed {
+                extra.push(if s >= 1000 { format!("{} Gb/s", s as f64 / 1000.0) } else { format!("{s} Mb/s") });
+            }
+            if i.mtu > 0 {
+                extra.push(format!("MTU {}", i.mtu));
+            }
+            extra.push(format!("total ↓ {} ↑ {}", crate::hostinfo::bytes(i.rx_total), crate::hostinfo::bytes(i.tx_total)));
+            r.extra.set_label(&extra.join(" · "));
+            r.rates.set_markup(&format!("<span foreground='#22c55e'>↓</span> {}  <span foreground='#f59e0b'>↑</span> {}", rate(i.rx.last()), rate(i.tx.last())));
+            r.data.borrow_mut().series = vec![(i.rx.clone(), GREEN, true), (i.tx.clone(), AMBER, false)];
+            r.spark.queue_draw();
+        }
+    }
+}
+
 pub const CSS: &str = r#"
+.public-ip { padding: 2px 10px; border-radius: 99px; background: alpha(#22c55e, 0.15); color: #16a34a; font-weight: 600; }
 .graph-card { padding: 12px 14px 10px; }
 .graph-value { font-size: 22px; font-weight: 800; }
 .tile-label { font-size: 10px; font-weight: 700; }
