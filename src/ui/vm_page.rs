@@ -60,6 +60,7 @@ pub struct VmPage {
     state: Cell<Option<VmState>>,
 
     pub info: Rc<super::info::InfoView>,
+    hooks: Rc<super::hooks_view::HooksView>,
     stats: super::stats::StatsView,
     vmhist: RefCell<crate::vmstats::VmHistory>,
     /// disk targets and NIC devices of the running VM, read once per run
@@ -240,7 +241,8 @@ impl VmPage {
 
         let hw_pp = adw::PreferencesPage::new();
         hw_pp.set_vexpand(true);
-        for g in [&g_gen, &g_cpu, &g_boot, &g_disp] {
+        let hooks = Rc::new(super::hooks_view::HooksView::new());
+        for g in [&g_gen, &g_cpu, &g_boot, &g_disp, &hooks.group] {
             hw_pp.add(g);
         }
         let hw_apply = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
@@ -311,6 +313,7 @@ impl VmPage {
             updating: Cell::new(false),
             state: Cell::new(None),
             info,
+            hooks,
             stats,
             vmhist: RefCell::default(),
             stat_targets: RefCell::default(),
@@ -371,6 +374,7 @@ impl VmPage {
 
     /// Connect signals; called once the App exists.
     pub fn wire(&self, app: &Rc<App>) {
+        self.hooks.wire(app);
         let power = |id: &str, a: Action, msg: &'static str| {
             let act = gio::SimpleAction::new(id, None);
             let app = app.clone();
@@ -581,6 +585,7 @@ impl VmPage {
         self.fill_hardware();
         self.fill_devices(app, &cfg);
         self.fill_snapshots(app, snaps);
+        self.hooks.fill(app, &self.name());
         super::icons::decorate(self.stack.upcast_ref());
         if let Some(v) = app.summary(&self.name()) {
             self.update_status(app, &v);

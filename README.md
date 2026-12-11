@@ -26,6 +26,7 @@ manage your VMs from a phone or another PC.
 - **Info** tab with everything about the host: board, CPU and its core groups (3D V-Cache CCD on X3D), RAM modules, huge pages, IOMMU/vfio, UEFI/Secure Boot/TPM support, pools and networks, with Copy as text
 - **Overview** of each VM in plain words: CPU pinning with the CCD it lands on, memory backing, UEFI/Secure Boot/TPM, Hyper-V options, every disk with its size and cache mode, NICs, passed-through PCI/USB devices by name with the host driver they're on, and the rest of the devices, with Copy as text
 - **Stats** for each running VM: live per-vCPU load (and which CCD it runs on), CPU, memory inside the guest and on the host, disk and network rates
+- **Before start script** per VM, run as root by libvirt before every start (libvirt hooks, saved with pkexec)
 - VM list with live state, CPU % and memory, refreshed every 2 s
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
@@ -46,6 +47,22 @@ manage your VMs from a phone or another PC.
    - X11 / XWayland: `virshadmin`
 
    Settings shows both with copy buttons and marks the one your session uses.
+
+## Before start scripts
+Hardware tab → **Before start script**: a script libvirt runs **as root** right before the VM
+starts, however it's started (ViRSHadmin, `virsh`, autostart). If it exits non-zero, the VM
+doesn't start. It's saved to `/etc/libvirt/hooks/qemu.d/<vm>/prepare/begin/virshadmin.sh`
+with pkexec, so you're asked for your password (needs polkit: `pala -S polkit`).
+
+The first save also installs libvirt's hook dispatcher, `/etc/libvirt/hooks/qemu`. libvirt only
+picks up a new hook when it starts, so restart it once (running VMs keep running):
+
+```bash
+sudo systemctl restart virtqemud
+```
+
+(or `libvirtd` if you use the monolithic daemon). If you already use the common
+GPU-passthrough hook helper, ViRSHadmin uses it as it is; any other `qemu` hook is left alone.
 
 ## Tray and starting with the desktop
 ViRSHadmin puts an icon in the system tray (KDE Plasma, and most other panels; on GNOME

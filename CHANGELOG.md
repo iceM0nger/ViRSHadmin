@@ -4,6 +4,16 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Before start script** on the Hardware tab: a shell script that libvirt runs as root right before the VM starts, every time (from ViRSHadmin, virsh or autostart). If it fails, the VM doesn't start. Useful for freeing RAM for huge pages, keeping the host off the VM's cores, and so on; a commented template shows how
+  - saved to `/etc/libvirt/hooks/qemu.d/<vm>/prepare/begin/virshadmin.sh`, through pkexec (your password)
+  - the first save also installs libvirt's `qemu` hook dispatcher; libvirt only notices it after one restart (`sudo systemctl restart virtqemud` or `libvirtd`; running VMs keep running)
+  - an existing dispatcher with the same layout (the common GPU-passthrough helper) is used as it is; a different `qemu` hook is never replaced
+  - other scripts already in that folder are listed; they run too, in name order
+  - only for VMs on this PC's system libvirt
+
 ## [0.1.20] - 2026-12-11
 
 ### Changed

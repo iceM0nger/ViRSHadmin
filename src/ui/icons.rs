@@ -48,7 +48,7 @@ const RULES: &[(&[&str], &str, &str)] = &[
     (&["clock", "time", "uptime", "date", "timer"], "preferences-system-time-symbolic", "teal"),
     (&["power", "watt", "energy", "sleep", "suspend", "hibernate"], "battery-full-charged-symbolic", "amber"),
     (&["state", "autostart", "start", "lifecycle", "when it", "last change", "watchdog", "reboot", "shutdown", "tray"], "system-reboot-symbolic", "green"),
-    (&["agent", "channel", "channels", "serial", "console", "terminal"], "utilities-terminal-symbolic", "gray"),
+    (&["agent", "channel", "channels", "serial", "console", "terminal", "hook", "script", "scripts"], "utilities-terminal-symbolic", "gray"),
     (&["uuid", "id", "serial", "fingerprint"], "auth-fingerprint-symbolic", "teal"),
     (&["name", "title", "notes", "description"], "user-bookmarks-symbolic", "indigo"),
     (&["os", "guest os", "distro", "operating", "product", "vendor", "host"], "computer-symbolic", "blue"),

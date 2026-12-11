@@ -3,6 +3,7 @@
 pub mod banner;
 pub mod dialogs;
 pub mod graph;
+pub mod hooks_view;
 pub mod icons;
 pub mod info;
 pub mod settings;
@@ -225,6 +226,12 @@ impl App {
     pub fn toast(&self, msg: &str) {
         let t = adw::Toast::new(msg);
         t.set_timeout(3);
+        self.toasts.add_toast(t);
+    }
+
+    /// A toast that stays longer, for something to act on.
+    pub fn note(&self, msg: &str, secs: u32) {
+        let t = adw::Toast::builder().title(glib::markup_escape_text(msg)).timeout(secs).build();
         self.toasts.add_toast(t);
     }
 
