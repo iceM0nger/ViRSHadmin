@@ -635,6 +635,9 @@ pub const CSS: &str = r#"
 .graph-card { padding: 12px 14px 10px; }
 .graph-value { font-size: 22px; font-weight: 800; }
 .tile-label { font-size: 10px; font-weight: 700; }
+.core-detail { background-color: @window_bg_color; box-shadow: 0 6px 28px rgba(0,0,0,0.28), 0 0 0 1px alpha(currentColor, 0.08); }
+.core-tile { padding: 5px 6px 4px; border-radius: 8px; background-color: alpha(currentColor, 0.04); }
+.core-num { font-size: 18px; font-weight: 800; opacity: 0.35; margin: 2px 6px; }
 "#;
 
 #[cfg(test)]
@@ -645,5 +648,111 @@ mod tests {
         assert_eq!(super::nice_max(3.2), 5.0);
         assert_eq!(super::nice_max(180.0), 200.0);
         assert_eq!(super::nice_max(1_100_000.0), 2_000_000.0);
+    }
+}
+
+/// The Cores card opened up: one small graph per logical CPU, grouped
+/// like the card (CCD 0, CCD 1…).
+pub struct CoreDetail {
+    pub root: gtk::Box,
+    pub close: gtk::Button,
+    summary: gtk::Label,
+    body: gtk::Box,
+    #[allow(clippy::type_complexity)]
+    rows: RefCell<Vec<(gtk::Label, Vec<(gtk::DrawingArea, gtk::Label, Rc<RefCell<Data>>)>)>>,
+    shape: RefCell<Vec<usize>>,
+}
+
+impl CoreDetail {
+    pub fn new() -> CoreDetail {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["card", "graph-card", "core-detail"]).build();
+        let head = gtk::Box::builder().spacing(8).build();
+        let close = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back (Esc)").css_classes(["flat", "circular"]).build();
+        head.append(&close);
+        head.append(&super::icons::header("view-grid-symbolic"));
+        head.append(&gtk::Label::builder().label("Cores").css_classes(["heading"]).xalign(0.0).build());
+        let summary = gtk::Label::builder().css_classes(["dim-label", "caption"]).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        head.append(&summary);
+        root.append(&head);
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build();
+        root.append(&scroll);
+        CoreDetail { root, close, summary, body, rows: RefCell::default(), shape: RefCell::default() }
+    }
+
+    /// Same groups as `CoreGrid::set`, plus each CPU's load history.
+    pub fn set(&self, groups: &[(String, Vec<usize>)], load: &[f64], mhz: &[f64], hist: &[Ring]) {
+        let shape: Vec<usize> = groups.iter().map(|g| g.1.len()).collect();
+        if *self.shape.borrow() != shape {
+            while let Some(c) = self.body.first_child() {
+                self.body.remove(&c);
+            }
+            let mut rows = Vec::new();
+            for (_, cpus) in groups {
+                let header = gtk::Label::builder().xalign(0.0).css_classes(["caption-heading"]).use_markup(true).build();
+                self.body.append(&header);
+                let flow = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .homogeneous(true)
+                    // same 8 per row in every CCD; labels shrink to fit
+                    .min_children_per_line(8.min(cpus.len().max(1)) as u32)
+                    .max_children_per_line(8)
+                    .valign(gtk::Align::Start)
+                    .column_spacing(8)
+                    .row_spacing(8)
+                    .build();
+                let mut tiles = Vec::new();
+                for &cpu in cpus {
+                    let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale: Scale::Fixed(100.0), mini: false }));
+                    let area = gtk::DrawingArea::builder().content_width(56).content_height(64).hexpand(true).build();
+                    {
+                        let data = data.clone();
+                        area.set_draw_func(move |a, cr, w, h| {
+                            let _ = draw_chart(a, cr, w as f64, h as f64, &data.borrow());
+                        });
+                    }
+                    let label = gtk::Label::builder().css_classes(["caption", "numeric"]).xalign(0.0).use_markup(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+                    let tile = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).css_classes(["core-tile"]).tooltip_text(format!("CPU {cpu}")).build();
+                    tile.append(&label);
+                    // the core number on the graph itself
+                    let num = gtk::Label::builder().label(cpu.to_string()).css_classes(["core-num", "numeric"]).halign(gtk::Align::Start).valign(gtk::Align::Start).can_target(false).build();
+                    let ov = gtk::Overlay::builder().child(&area).build();
+                    ov.add_overlay(&num);
+                    tile.append(&ov);
+                    flow.insert(&tile, -1);
+                    if let Some(c) = tile.parent() {
+                        c.set_focusable(false);
+                    }
+                    tiles.push((area, label, data));
+                }
+                self.body.append(&flow);
+                rows.push((header, tiles));
+            }
+            *self.rows.borrow_mut() = rows;
+            *self.shape.borrow_mut() = shape;
+        }
+        let all: Vec<f64> = mhz.iter().copied().filter(|m| *m > 0.0).collect();
+        let total = if load.is_empty() { 0.0 } else { load.iter().sum::<f64>() / load.len() as f64 };
+        let top = all.iter().copied().fold(0.0, f64::max);
+        self.summary.set_label(&format!(
+            "{} threads · {total:.0}% average{} · last 60 seconds",
+            load.len(),
+            if top > 0.0 { format!(" · up to {:.2} GHz", top / 1000.0) } else { String::new() }
+        ));
+        for ((title, cpus), (header, tiles)) in groups.iter().zip(self.rows.borrow().iter()) {
+            let avg = if cpus.is_empty() { 0.0 } else { cpus.iter().map(|c| load.get(*c).copied().unwrap_or(0.0)).sum::<f64>() / cpus.len() as f64 };
+            let clocks: Vec<f64> = cpus.iter().filter_map(|c| mhz.get(*c).copied()).filter(|m| *m > 0.0).collect();
+            let clock = if clocks.is_empty() { String::new() } else { format!(" · {:.2} GHz avg", clocks.iter().sum::<f64>() / clocks.len() as f64 / 1000.0) };
+            header.set_markup(&format!("{title}  <span alpha='60%'>{avg:.0}%{clock}</span>"));
+            for ((area, label, data), cpu) in tiles.iter().zip(cpus) {
+                let l = load.get(*cpu).copied().unwrap_or(0.0);
+                let ghz = mhz.get(*cpu).copied().filter(|m| *m > 0.0).map(|m| format!(" · {:.2} GHz", m / 1000.0)).unwrap_or_default();
+                // the CPU number sits on the graph; the label keeps load and clock
+                label.set_markup(&format!("<b>{l:.0}%</b><span alpha='70%'>{ghz}</span>"));
+                let ring = hist.get(*cpu).cloned().unwrap_or_default();
+                data.borrow_mut().series = vec![(ring, heat(l), true)];
+                area.queue_draw();
+            }
+        }
     }
 }

@@ -80,6 +80,8 @@ pub struct History {
     pub cpu: Ring,
     /// latest load of each logical CPU, 0..=100
     pub cores: Vec<f64>,
+    /// load history of each logical CPU
+    pub core_hist: Vec<Ring>,
     /// latest clock of each logical CPU in MHz (0 when unknown)
     pub mhz: Vec<f64>,
     pub groups: Vec<CoreGroup>,
@@ -147,6 +149,12 @@ impl Sampler {
                 let loads: Vec<f64> = now_cpu.iter().zip(&self.cpu).map(|(n, p)| busy_pct(*p, *n)).collect();
                 h.cpu.push(loads[0]);
                 h.cores = loads[1..].to_vec();
+                if h.core_hist.len() != h.cores.len() {
+                    h.core_hist = vec![Ring::default(); h.cores.len()];
+                }
+                for (r, l) in h.core_hist.iter_mut().zip(&h.cores) {
+                    r.push(*l);
+                }
             }
             self.cpu = now_cpu;
         }

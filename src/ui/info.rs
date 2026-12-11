@@ -7,12 +7,17 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use super::graph::{self, CoreGrid, Graph, IfaceList, MonitorList, Scale};
+use super::graph::{self, CoreDetail, CoreGrid, Graph, IfaceList, MonitorList, Scale};
 use crate::hostinfo::{self, Section};
 use crate::hoststats::History;
 
 pub struct InfoView {
-    pub root: adw::PreferencesPage,
+    /// the page, with the opened Cores view laid over it
+    pub root: gtk::Overlay,
+    page: adw::PreferencesPage,
+    /// opened Cores card: shown over the whole page, grows out of the card
+    detail: CoreDetail,
+    anim: RefCell<Option<adw::TimedAnimation>>,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
     text: RefCell<String>,
     copy_btn: gtk::Button,
@@ -86,7 +91,7 @@ impl Live {
         l
     }
 
-    fn update(&self, h: &History) {
+    fn update(&self, h: &History, opened: Option<&CoreDetail>) {
         if !h.ready {
             return;
         }
@@ -117,6 +122,9 @@ impl Live {
             vec![("<b>All cores</b>".into(), (0..h.cores.len()).collect())]
         };
         self.cores.set(&groups, &h.cores, &h.mhz);
+        if let Some(d) = opened {
+            d.set(&groups, &h.cores, &h.mhz, &h.core_hist);
+        }
 
         // memory
         self.mem.set_value(
@@ -281,7 +289,8 @@ pub fn rate(bps: f64) -> String {
 
 impl InfoView {
     pub fn new(hint: Option<&str>) -> Rc<Self> {
-        let root = adw::PreferencesPage::new();
+        let page = adw::PreferencesPage::new();
+        let root = gtk::Overlay::builder().child(&page).build();
         let head = adw::PreferencesGroup::builder().title("Host information").build();
         if let Some(h) = hint {
             head.set_description(Some(h));
@@ -297,11 +306,46 @@ impl InfoView {
         suffix.append(&copy_btn);
         suffix.append(&refresh_btn);
         head.set_header_suffix(Some(&suffix));
-        root.add(&head);
+        page.add(&head);
         let live = Live::new();
-        root.add(&live.group);
-        widen(root.upcast_ref(), 1080);
-        let v = Rc::new(InfoView { root, groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        page.add(&live.group);
+        widen(page.upcast_ref(), 1080);
+        let detail = CoreDetail::new();
+        detail.root.set_visible(false);
+        root.add_overlay(&detail.root);
+        let v = Rc::new(InfoView { root, page, detail, anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        {
+            // the whole Cores card opens it
+            let card = &v.live.cores.root;
+            card.set_cursor_from_name(Some("pointer"));
+            card.set_tooltip_text(Some("Click to open every core's graph"));
+            let click = gtk::GestureClick::new();
+            let w = Rc::downgrade(&v);
+            click.connect_released(move |_, _, _, _| {
+                if let Some(v) = w.upgrade() {
+                    v.open_cores(true);
+                }
+            });
+            card.add_controller(click);
+            let w = Rc::downgrade(&v);
+            v.detail.close.connect_clicked(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.open_cores(false);
+                }
+            });
+            let keys = gtk::EventControllerKey::new();
+            let w = Rc::downgrade(&v);
+            keys.connect_key_pressed(move |_, k, _, _| {
+                if let Some(v) = w.upgrade() {
+                    if k == gtk::gdk::Key::Escape && v.detail.root.is_visible() {
+                        v.open_cores(false);
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+            v.root.add_controller(keys);
+        }
         {
             let w = Rc::downgrade(&v);
             v.copy_btn.connect_clicked(move |b| {
@@ -317,6 +361,62 @@ impl InfoView {
         v
     }
 
+    /// Grow the Cores card into the whole page (or shrink it back), from
+    /// where the card sits on screen.
+    fn open_cores(self: &Rc<Self>, open: bool) {
+        if let Some(a) = self.anim.borrow_mut().take() {
+            a.skip();
+        }
+        let d = &self.detail.root;
+        let (w, h) = (self.root.width() as f64, self.root.height() as f64);
+        let from = self.live.cores.root.compute_bounds(&self.root).map(|b| {
+            (b.x() as f64, b.y() as f64, w - (b.x() + b.width()) as f64, h - (b.y() + b.height()) as f64)
+        });
+        // card on screen: grow from it; scrolled away: grow from the middle
+        let (l, t, r, b) = match from {
+            Some((l, t, r, b)) if t > -100.0 && b > -100.0 => (l.max(0.0), t.max(0.0), r.max(0.0), b.max(0.0)),
+            _ => (w * 0.2, h * 0.2, w * 0.2, h * 0.2),
+        };
+        let edge = 12.0;
+        let place = {
+            let d = d.clone();
+            move |k: f64| {
+                let m = |a: f64| (a + (edge - a) * k).round() as i32;
+                d.set_margin_start(m(l));
+                d.set_margin_top(m(t));
+                d.set_margin_end(m(r));
+                d.set_margin_bottom(m(b));
+                d.set_opacity(0.35 + 0.65 * k);
+            }
+        };
+        if open {
+            place(0.0);
+            d.set_visible(true);
+            self.detail.close.grab_focus();
+        }
+        let target = adw::CallbackAnimationTarget::new(place);
+        let anim = adw::TimedAnimation::builder()
+            .widget(&self.root)
+            .value_from(if open { 0.0 } else { 1.0 })
+            .value_to(if open { 1.0 } else { 0.0 })
+            .duration(260)
+            .easing(adw::Easing::EaseOutCubic)
+            .target(&target)
+            .build();
+        if !open {
+            let d = d.clone();
+            let w = Rc::downgrade(self);
+            anim.connect_done(move |_| {
+                d.set_visible(false);
+                if let Some(v) = w.upgrade() {
+                    v.live.cores.root.grab_focus();
+                }
+            });
+        }
+        anim.play();
+        *self.anim.borrow_mut() = Some(anim);
+    }
+
     /// Show or hide the live graphs (only for the PC this runs on).
     pub fn set_live(&self, on: bool) {
         self.live.group.set_visible(on);
@@ -330,13 +430,14 @@ impl InfoView {
     /// New samples: redraw if this view is on screen.
     pub fn update_live(&self, h: &History) {
         if self.live.group.is_visible() && self.root.is_mapped() {
-            self.live.update(h);
+            // kept current while closed too, so it opens already filled
+            self.live.update(h, Some(&self.detail));
         }
     }
 
     fn clear(&self) {
         for g in self.groups.borrow_mut().drain(..) {
-            self.root.remove(&g);
+            self.page.remove(&g);
         }
     }
 
@@ -346,7 +447,7 @@ impl InfoView {
         let row = adw::ActionRow::builder().title("Reading host information…").build();
         row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
         g.add(&row);
-        self.root.add(&g);
+        self.page.add(&g);
         self.groups.borrow_mut().push(g);
         self.copy_btn.set_sensitive(false);
     }
@@ -357,7 +458,7 @@ impl InfoView {
         let row = adw::ActionRow::builder().title("Couldn't read host information").subtitle(glib::markup_escape_text(msg)).build();
         row.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
         g.add(&row);
-        self.root.add(&g);
+        self.page.add(&g);
         self.groups.borrow_mut().push(g);
         self.copy_btn.set_sensitive(false);
     }
@@ -375,7 +476,7 @@ impl InfoView {
                 row.add_css_class("property");
                 g.add(&row);
             }
-            self.root.add(&g);
+            self.page.add(&g);
             self.groups.borrow_mut().push(g);
         }
         super::icons::decorate(self.root.upcast_ref());

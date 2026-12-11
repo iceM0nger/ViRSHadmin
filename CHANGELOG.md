@@ -4,6 +4,13 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Open the Cores card:** click anywhere on the Info tab's Cores card and it grows to fill the right side of the window (the VM list stays put). Inside, every CPU has its own 60-second graph with its number on it, plus its load and clock
+  - grouped like the card: **CCD 0** and **CCD 1**, each with its cache (3D V-Cache / higher clocks), L3 size, temperature, average load and clock
+  - the ← arrow at the top left (or Esc) shrinks it back into the card
+
 ## [0.1.23] - 2026-12-11
 
 ### Added
