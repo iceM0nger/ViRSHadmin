@@ -1,0 +1,504 @@
+//! One Proxmox guest's configuration, read for the same tabs a local VM has:
+//! its config file (with snapshots), its IP addresses (guest agent for VMs,
+//! the container's interfaces for CTs) and the names of passed-through
+//! PCI / USB devices. Read-only.
+
+use anyhow::Result;
+use serde_json::Value;
+
+use crate::hostinfo::{Section, bytes};
+use crate::pve::{Guest, Kind, Pve, check_node};
+use crate::pve_info::{GuestDisk, parse_guest_disks};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snap {
+    pub name: String,
+    pub time: i64,
+    pub description: String,
+    pub parent: String,
+    /// RAM saved too (VMs)
+    pub vmstate: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Nic {
+    pub slot: String,
+    /// virtio, e1000e, vmxnet3, veth…
+    pub model: String,
+    pub mac: String,
+    pub bridge: String,
+    /// eth0 inside a container
+    pub name: String,
+    pub ip: String,
+    pub gw: String,
+    pub vlan: String,
+    pub firewall: bool,
+    pub disconnected: bool,
+    pub rate: String,
+}
+
+/// A guest's config file, split up.
+#[derive(Clone, Debug, Default)]
+pub struct GuestConf {
+    /// the file as it is (Config tab)
+    pub raw: String,
+    /// key: value lines of the current config, in file order
+    pub keys: Vec<(String, String)>,
+    pub disks: Vec<GuestDisk>,
+    pub nics: Vec<Nic>,
+    /// (slot, value): hostpci0 → "0000:0e:00,pcie=1", usb0 → "host=046d:c52b"
+    pub passthrough: Vec<(String, String)>,
+    pub snaps: Vec<Snap>,
+}
+
+impl GuestConf {
+    pub fn get(&self, k: &str) -> &str {
+        self.keys.iter().find(|x| x.0 == k).map(|x| x.1.as_str()).unwrap_or("")
+    }
+}
+
+/// "a,b=c" option lists → value of `key`
+fn opt<'a>(v: &'a str, key: &str) -> &'a str {
+    v.split(',').find_map(|p| p.strip_prefix(key).and_then(|r| r.strip_prefix('='))).unwrap_or("")
+}
+
+/// Notes are often HTML / Markdown (community scripts): keep just the words.
+pub fn plain_notes(s: &str) -> String {
+    let mut out = String::new();
+    let mut tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            _ if !tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.lines()
+        .map(|l| l.trim().trim_start_matches('#').trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn unescape(s: &str) -> String {
+    // Proxmox stores notes URL-encoded after a leading '#'
+    let mut out = Vec::new();
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(x) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_conf(raw: &str, vmid: u32, ct: bool) -> GuestConf {
+    let mut c = GuestConf { raw: raw.to_string(), ..Default::default() };
+    let mut notes = Vec::new();
+    let mut section: Option<Snap> = None;
+    let mut main = String::new();
+    for l in raw.lines() {
+        if let Some(name) = l.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            if let Some(s) = section.take() {
+                c.snaps.push(s);
+            }
+            section = (name != "PENDING" && !name.starts_with("special:")).then(|| Snap { name: name.to_string(), ..Default::default() });
+            if section.is_none() {
+                // pending changes etc.: skip until the next section
+                section = Some(Snap { name: String::new(), ..Default::default() });
+            }
+            continue;
+        }
+        if let Some(s) = section.as_mut() {
+            if let Some((k, v)) = l.split_once(": ") {
+                match k {
+                    "snaptime" => s.time = v.trim().parse().unwrap_or(0),
+                    "parent" => s.parent = v.trim().to_string(),
+                    "vmstate" => s.vmstate = true,
+                    _ => {}
+                }
+            } else if let Some(n) = l.strip_prefix('#') {
+                if !s.description.is_empty() {
+                    s.description.push(' ');
+                }
+                s.description.push_str(&unescape(n).trim().to_string());
+            }
+            continue;
+        }
+        if let Some(n) = l.strip_prefix('#') {
+            notes.push(unescape(n));
+            continue;
+        }
+        main.push_str(l);
+        main.push('\n');
+        let Some((k, v)) = l.split_once(": ") else { continue };
+        let v = v.trim();
+        c.keys.push((k.to_string(), v.to_string()));
+        let base = k.trim_end_matches(|ch: char| ch.is_ascii_digit());
+        if base == "net" && base.len() < k.len() {
+            let first = v.split(',').next().unwrap_or("");
+            let mut n = Nic { slot: k.to_string(), bridge: opt(v, "bridge").into(), vlan: opt(v, "tag").into(), rate: opt(v, "rate").into(), firewall: opt(v, "firewall") == "1", disconnected: opt(v, "link_down") == "1", ..Default::default() };
+            if ct {
+                n.model = opt(v, "type").into();
+                n.name = opt(v, "name").into();
+                n.mac = opt(v, "hwaddr").into();
+                n.ip = [opt(v, "ip"), opt(v, "ip6")].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+                n.gw = opt(v, "gw").into();
+            } else if let Some((m, mac)) = first.split_once('=') {
+                n.model = m.into();
+                n.mac = mac.into();
+            }
+            c.nics.push(n);
+        } else if (base == "hostpci" || base == "usb") && base.len() < k.len() {
+            c.passthrough.push((k.to_string(), v.to_string()));
+        }
+    }
+    if let Some(s) = section.take() {
+        c.snaps.push(s);
+    }
+    c.snaps.retain(|s| !s.name.is_empty());
+    if !notes.is_empty() {
+        c.keys.insert(0, ("description".into(), plain_notes(&notes.join("\n"))));
+    }
+    let path = format!("### /x/{}/{vmid}.conf\n", if ct { "lxc" } else { "qemu-server" });
+    c.disks = parse_guest_disks(&(path + &main));
+    c
+}
+
+/// Everything the guest tabs show beyond /cluster/resources.
+#[derive(Clone, Debug, Default)]
+pub struct GuestDetails {
+    pub conf: GuestConf,
+    pub ips: Vec<String>,
+    /// PCI address → name (from lspci on the server)
+    pub pci: Vec<(String, String)>,
+    /// vendor:product → name (lsusb)
+    pub usb: Vec<(String, String)>,
+    /// why there are no IPs (no agent…)
+    pub ip_note: String,
+}
+
+fn section<'a>(out: &'a str, name: &str) -> &'a str {
+    let tag = format!("@@{name}\n");
+    let Some(i) = out.find(&tag) else { return "" };
+    let rest = &out[i + tag.len()..];
+    &rest[..rest.find("\n@@").map(|j| j + 1).unwrap_or(rest.len())]
+}
+
+/// IPv4 / global IPv6 addresses from the agent's or the container's interface list.
+pub fn parse_ips(json: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(Value::Array(ifs)) = serde_json::from_str::<Value>(json) else { return out };
+    for i in ifs {
+        if i["name"].as_str() == Some("lo") {
+            continue;
+        }
+        for a in i["ip-addresses"].as_array().into_iter().flatten() {
+            let ip = a["ip-address"].as_str().unwrap_or("");
+            if ip.is_empty() || ip.starts_with("127.") || ip == "::1" || ip.starts_with("fe80") || ip.starts_with("169.254.") {
+                continue;
+            }
+            if !out.iter().any(|x: &String| x == ip) {
+                out.push(ip.to_string());
+            }
+        }
+    }
+    out
+}
+
+impl Pve {
+    pub fn guest_details(&self, g: &Guest) -> Result<GuestDetails> {
+        check_node(&g.node)?;
+        let ct = g.kind == Kind::Ct;
+        let file = format!("/etc/pve/nodes/{}/{}/{}.conf", g.node, if ct { "lxc" } else { "qemu-server" }, g.vmid);
+        let running = g.state == crate::backend::VmState::Running;
+        let ips = match (running, ct) {
+            (false, _) => ":".to_string(),
+            (true, true) => format!("pvesh get /nodes/{}/lxc/{}/interfaces --output-format json 2>&1", g.node, g.vmid),
+            (true, false) => format!("qm guest cmd {} network-get-interfaces 2>&1", g.vmid),
+        };
+        let out = self.sh(&format!("echo @@conf; cat {file}; echo @@ips; {ips}; echo; echo @@pci; lspci -D 2>/dev/null; echo @@usb; lsusb 2>/dev/null; echo @@end"))?;
+        let mut d = GuestDetails { conf: parse_conf(section(&out, "conf"), g.vmid, ct), ..Default::default() };
+        let ip_out = section(&out, "ips");
+        d.ips = parse_ips(ip_out);
+        if running && d.ips.is_empty() {
+            d.ip_note = if ip_out.contains("No QEMU guest agent configured") {
+                "Unknown: the QEMU guest agent is off for this VM (Options → QEMU Guest Agent)".into()
+            } else if ip_out.contains("not running") || ip_out.contains("timeout") {
+                "Unknown: the guest agent isn't running inside the VM".into()
+            } else {
+                "None reported".into()
+            };
+        }
+        let wanted: Vec<String> = d.conf.passthrough.iter().filter(|p| p.0.starts_with("hostpci")).map(|p| p.1.split(',').next().unwrap_or("").to_string()).collect();
+        d.pci = section(&out, "pci")
+            .lines()
+            .filter_map(|l| l.split_once(' ').map(|(a, b)| (a.to_string(), b.split_once(": ").map(|x| x.1).unwrap_or(b).to_string())))
+            .filter(|(a, _)| wanted.iter().any(|w| !w.is_empty() && (a.starts_with(w.as_str()) || a.starts_with(&format!("0000:{w}")))))
+            .collect();
+        d.usb = section(&out, "usb")
+            .lines()
+            .filter_map(|l| {
+                let rest = l.split_once(" ID ")?.1;
+                let (id, name) = rest.split_once(' ').unwrap_or((rest, ""));
+                Some((id.to_lowercase(), name.trim().to_string()))
+            })
+            .collect();
+        Ok(d)
+    }
+}
+
+/// Name of a passed-through device, from the server's lspci / lsusb.
+pub fn pass_name(d: &GuestDetails, slot: &str, v: &str) -> String {
+    let first = v.split(',').next().unwrap_or("");
+    if slot.starts_with("hostpci") {
+        let addr = if first.starts_with("mapping=") { "" } else { first };
+        let names: Vec<&str> = d.pci.iter().filter(|(a, _)| !addr.is_empty() && (a.starts_with(addr) || a.starts_with(&format!("0000:{addr}")))).map(|(_, n)| n.as_str()).collect();
+        if names.is_empty() { "PCI device".into() } else { names.join(" + ") }
+    } else {
+        let id = opt(v, "host").to_lowercase();
+        d.usb.iter().find(|(i, _)| *i == id).map(|(_, n)| n.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "USB device".into())
+    }
+}
+
+fn yes(v: &str) -> &'static str {
+    if v == "1" || v.starts_with("1,") || v.starts_with("enabled=1") { "Yes" } else { "No" }
+}
+
+pub fn os_label(ostype: &str) -> &str {
+    match ostype {
+        "l26" => "Linux (kernel 2.6 – 6.x)",
+        "l24" => "Linux 2.4",
+        "win11" => "Windows 11 / Server 2022+",
+        "win10" => "Windows 10 / Server 2016–2019",
+        "win8" => "Windows 8 / Server 2012",
+        "win7" => "Windows 7 / Server 2008 R2",
+        "wxp" | "w2k" | "w2k3" | "w2k8" | "wvista" => "Older Windows",
+        "solaris" => "Solaris",
+        "other" => "Other",
+        o => o,
+    }
+}
+
+pub fn vga_label(vga: &str) -> String {
+    let t = vga.split(',').next().unwrap_or("");
+    match t {
+        "" | "std" => "Standard VGA".into(),
+        "qxl" | "qxl2" | "qxl3" | "qxl4" => "SPICE (qxl)".into(),
+        "virtio" => "VirtIO-GPU".into(),
+        "virtio-gl" => "VirtIO-GPU with 3D (VirGL)".into(),
+        "vmware" => "VMware compatible".into(),
+        "cirrus" => "Cirrus".into(),
+        "serial0" | "serial1" => "Serial terminal".into(),
+        "none" => "None".into(),
+        o => o.into(),
+    }
+}
+
+pub fn boot_order(c: &GuestConf) -> String {
+    let b = c.get("boot");
+    if let Some(o) = b.strip_prefix("order=") {
+        return o.replace(';', " → ");
+    }
+    // legacy "cdn" letters
+    b.chars().map(|ch| match ch {
+        'c' => "disk",
+        'd' => "CD/DVD",
+        'n' => "network",
+        'a' => "floppy",
+        _ => "",
+    }).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" → ")
+}
+
+/// The Overview's detail sections.
+pub fn overview(g: &Guest, d: &GuestDetails) -> Vec<Section> {
+    let c = &d.conf;
+    let ct = g.kind == Kind::Ct;
+    let mut out = Vec::new();
+
+    let mut s = Section::new(if ct { "Container" } else { "Virtual machine" }, "computer-symbolic");
+    s.add("Name", if ct { c.get("hostname") } else { c.get("name") });
+    s.add("ID", format!("{} {} on node {}", g.kind.short(), g.vmid, g.node));
+    s.add("Notes", c.get("description"));
+    s.add("Tags", c.get("tags").replace(';', ", "));
+    if ct {
+        s.add("Operating system", c.get("ostype"));
+        s.add_note("Unprivileged", yes(c.get("unprivileged")), "Root inside is not root on the server");
+        s.add("Features", c.get("features").replace(',', ", "));
+    } else {
+        s.add("Guest OS type", os_label(c.get("ostype")));
+    }
+    s.add_note(
+        "Start at boot",
+        yes(c.get("onboot")),
+        c.get("startup").replace(',', ", ").replace("order=", "order ").replace("up=", "wait up ").replace("down=", "wait down "),
+    );
+    if g.template {
+        s.add("Template", "Yes");
+    }
+    if !c.get("lock").is_empty() {
+        s.add_note("Lock", c.get("lock"), "Proxmox is busy with it (backup, migration…)");
+    }
+    out.push(s);
+
+    let mut s = Section::new("Processor", "processor-symbolic");
+    let cores: u32 = c.get("cores").parse().unwrap_or(1);
+    let sockets: u32 = c.get("sockets").parse().unwrap_or(1);
+    s.add_note("vCPUs", (cores * sockets).to_string(), format!("{sockets} socket{} × {cores} core{}", if sockets == 1 { "" } else { "s" }, if cores == 1 { "" } else { "s" }));
+    if !ct {
+        let cpu = c.get("cpu").split(',').next().unwrap_or("");
+        s.add_note(
+            "CPU type",
+            if cpu.is_empty() { "kvm64 (default)" } else { cpu },
+            if cpu == "host" { "Host passthrough: the VM sees the real CPU" } else { "" },
+        );
+        s.add("NUMA", yes(c.get("numa")));
+    }
+    s.add("CPU limit", c.get("cpulimit"));
+    s.add("CPU weight", c.get("cpuunits"));
+    s.add("Pinned to CPUs", c.get("affinity"));
+    out.push(s);
+
+    let mut s = Section::new("Memory", "memory-symbolic");
+    let mem: u64 = c.get("memory").parse().unwrap_or(0);
+    s.add("Memory", bytes(mem << 20));
+    if ct {
+        s.add("Swap", bytes(c.get("swap").parse::<u64>().unwrap_or(0) << 20));
+    } else {
+        let b = c.get("balloon");
+        s.add_note(
+            "Ballooning",
+            match b {
+                "0" => "Off".to_string(),
+                "" => "On".to_string(),
+                v => format!("On, at least {}", bytes(v.parse::<u64>().unwrap_or(0) << 20)),
+            },
+            "Lets Proxmox take back RAM the guest doesn't use",
+        );
+        s.add("Huge pages", c.get("hugepages"));
+    }
+    out.push(s);
+
+    if !ct {
+        let mut s = Section::new("Boot and firmware", "drive-harddisk-system-symbolic");
+        let uefi = c.get("bios") == "ovmf";
+        let sb = opt(c.get("efidisk0"), "pre-enrolled-keys") == "1";
+        s.add_note(
+            "Firmware",
+            if uefi { if sb { "UEFI with Secure Boot keys" } else { "UEFI" } } else { "BIOS (SeaBIOS)" },
+            if uefi && !c.disks.iter().any(|x| x.slot.starts_with("efidisk")) { "No EFI disk: UEFI settings are lost at shutdown" } else { "" },
+        );
+        s.add("Machine", if c.get("machine").is_empty() { "i440fx (default)".to_string() } else { c.get("machine").to_string() });
+        s.add("Boot order", boot_order(c));
+        s.add("TPM", if c.disks.iter().any(|x| x.slot.starts_with("tpmstate")) { "Yes (v2.0)" } else { "No" });
+        if !c.get("args").is_empty() {
+            s.add_note("Extra QEMU arguments", "Set", "Custom args in the config: see the Config tab");
+        }
+        out.push(s);
+
+        let mut s = Section::new("Display and agent", "video-display-symbolic");
+        s.add("Display", vga_label(c.get("vga")));
+        s.add_note("QEMU guest agent", yes(c.get("agent")), "Clean shutdown, IP addresses and file system freeze for backups");
+        s.add("Tablet pointer", if c.get("tablet") == "0" { "No" } else { "Yes" });
+        out.push(s);
+    }
+
+    let mut s = Section::new(if ct { "Storage" } else { "Disks" }, "drive-harddisk-symbolic");
+    for k in c.disks.iter().filter(|k| !k.cdrom) {
+        s.add_note(&k.slot, format!("{} · {}", k.volume.rsplit('/').next().filter(|_| k.volume.starts_with("/dev/")).map(|x| format!("whole disk {x}")).unwrap_or_else(|| k.volume.clone()), bytes(k.size)), crate::pve_info::opt_note(&k.opts));
+    }
+    for k in c.disks.iter().filter(|k| k.cdrom) {
+        s.add(&k.slot, format!("CD/DVD: {}", k.volume.rsplit('/').next().unwrap_or(&k.volume)));
+    }
+    out.push(s);
+
+    let mut s = Section::new("Network", "network-wired-symbolic");
+    if g.state == crate::backend::VmState::Running {
+        s.add_note("IP addresses", d.ips.join(", "), "");
+        if d.ips.is_empty() {
+            s.add("IP addresses", d.ip_note.clone());
+        }
+    }
+    for n in &c.nics {
+        let mut v = vec![format!("{} on {}", n.model, if n.bridge.is_empty() { "—" } else { &n.bridge })];
+        if !n.ip.is_empty() {
+            v.push(n.ip.clone());
+        }
+        let mut note = vec![format!("MAC {}", n.mac)];
+        if !n.vlan.is_empty() {
+            note.push(format!("VLAN {}", n.vlan));
+        }
+        if n.firewall {
+            note.push("firewall on".into());
+        }
+        if n.disconnected {
+            note.push("cable unplugged".into());
+        }
+        if !n.gw.is_empty() {
+            note.push(format!("gateway {}", n.gw));
+        }
+        if !n.rate.is_empty() {
+            note.push(format!("limited to {} MB/s", n.rate));
+        }
+        s.add_note(&if n.name.is_empty() { n.slot.clone() } else { format!("{} ({})", n.slot, n.name) }, v.join(" · "), note.join(" · "));
+    }
+    out.push(s);
+
+    if !c.passthrough.is_empty() {
+        let mut s = Section::new("Passthrough", "insert-link-symbolic");
+        for (k, v) in &c.passthrough {
+            s.add_note(k, pass_name(d, k, v), v.clone());
+        }
+        out.push(s);
+    }
+    if !c.snaps.is_empty() {
+        let mut s = Section::new("Snapshots", "camera-photo-symbolic");
+        s.add("Snapshots", c.snaps.len().to_string());
+        s.add("Current state is based on", c.get("parent"));
+        out.push(s);
+    }
+    out.retain(|s| !s.rows.is_empty());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conf_parts() {
+        let raw = "#My%20server\nagent: 1\nbios: ovmf\nboot: order=scsi0;ide2;net0\ncores: 4\nefidisk0: local:100/vm-100-disk-0.raw,efitype=4m,pre-enrolled-keys=1,size=528K\n\
+                   hostpci0: 0000:0e:00,pcie=1\nmemory: 8192\nname: web\nnet0: virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1,tag=10\nparent: before\n\
+                   scsi0: local:100/vm-100-disk-1.qcow2,size=32G\nusb0: host=046d:c52b\nvga: qxl\n\n[before]\n#first one\nmemory: 4096\nsnaptime: 1700000000\nvmstate: local:state\n";
+        let c = parse_conf(raw, 100, false);
+        assert_eq!(c.get("description"), "My server");
+        assert_eq!(c.get("memory"), "8192");
+        assert_eq!(c.disks.len(), 2);
+        assert_eq!(c.nics[0], Nic { slot: "net0".into(), model: "virtio".into(), mac: "BC:24:11:00:00:01".into(), bridge: "vmbr0".into(), vlan: "10".into(), firewall: true, ..Default::default() });
+        assert_eq!(c.passthrough.len(), 2);
+        assert_eq!(c.snaps, vec![Snap { name: "before".into(), time: 1700000000, description: "first one".into(), parent: String::new(), vmstate: true }]);
+        assert_eq!(boot_order(&c), "scsi0 → ide2 → net0");
+        let ct = parse_conf("hostname: db\nnet0: name=eth0,bridge=vmbr0,gw=10.0.0.1,hwaddr=AA:BB:CC:DD:EE:FF,ip=10.0.0.5/24,type=veth\nrootfs: local:201/vm-201-disk-0.raw,size=8G\n", 201, true);
+        assert_eq!((ct.nics[0].name.as_str(), ct.nics[0].ip.as_str(), ct.disks[0].slot.as_str()), ("eth0", "10.0.0.5/24", "rootfs"));
+        let d = GuestDetails { conf: c, pci: vec![("0000:0e:00.0".into(), "ConnectX-3".into())], usb: vec![("046d:c52b".into(), "Logitech Unifying".into())], ..Default::default() };
+        assert_eq!(pass_name(&d, "hostpci0", "0000:0e:00,pcie=1"), "ConnectX-3");
+        assert_eq!(pass_name(&d, "usb0", "host=046d:c52b"), "Logitech Unifying");
+        let g = crate::pve::parse_resources(r#"[{"type":"qemu","vmid":100,"name":"web","node":"pve","status":"stopped"}]"#).unwrap().guests.remove(0);
+        let ov = overview(&g, &d);
+        assert!(ov.iter().any(|s| s.title == "Passthrough"));
+    }
+
+    #[test]
+    fn ips() {
+        let j = r#"[{"name":"lo","ip-addresses":[{"ip-address":"127.0.0.1"}]},{"name":"eth0","ip-addresses":[{"ip-address":"10.10.1.8"},{"ip-address":"fe80::1"},{"ip-address":"2a02::5"}]}]"#;
+        assert_eq!(parse_ips(j), vec!["10.10.1.8".to_string(), "2a02::5".to_string()]);
+    }
+}

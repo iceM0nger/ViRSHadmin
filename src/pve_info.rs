@@ -154,7 +154,7 @@ fn whole(dev: &str, disks: &[String]) -> Option<String> {
     disks.iter().filter(|x| d.starts_with(x.as_str())).max_by_key(|x| x.len()).cloned()
 }
 
-fn opt_note(opts: &[String]) -> String {
+pub fn opt_note(opts: &[String]) -> String {
     let mut v = Vec::new();
     for o in opts {
         match o.as_str() {

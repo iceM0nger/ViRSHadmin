@@ -11,6 +11,7 @@ mod hoststats;
 mod netdisks;
 mod platform;
 mod pve;
+mod pve_guest;
 mod pve_info;
 mod vminfo;
 mod vmstats;

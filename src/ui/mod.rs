@@ -361,9 +361,12 @@ impl App {
     pub fn load_host_info(self: &Rc<Self>) {
         if let Some(p) = self.pve.borrow().clone() {
             // the Proxmox server: the same Info tab, read over SSH
-            self.host_info.set_loading();
-            self.host_info.set_live(true);
-            self.host_info.set_machine(Some(crate::pve::target(&p.uri).unwrap_or_default().as_str()));
+            let who = crate::pve::target(&p.uri).unwrap_or_default();
+            for v in [&self.host_info, &self.pve_page.info] {
+                v.set_loading();
+                v.set_live(true);
+                v.set_machine(Some(&who));
+            }
             let node = self.pve_guests.borrow().first().map(|g| g.node.clone());
             return pve_page::run(
                 self,
@@ -378,9 +381,13 @@ impl App {
                 |app, r| match r {
                     Ok((s, notes)) => {
                         app.host_info.set(&s);
+                        app.pve_page.info.set(&s);
                         app.pve_sampler.borrow_mut().disk_notes = notes;
                     }
-                    Err(e) => app.host_info.set_error(&format!("{e:#}")),
+                    Err(e) => {
+                        app.host_info.set_error(&format!("{e:#}"));
+                        app.pve_page.info.set_error(&format!("{e:#}"));
+                    }
                 },
             );
         }
@@ -947,7 +954,7 @@ pub fn build(application: &adw::Application) {
     }
     app.connect_index(start_idx);
 
-    for v in [&app.host_info, &app.vm.info] {
+    for v in [&app.host_info, &app.vm.info, &app.pve_page.info] {
         let app = app.clone();
         v.refresh_btn.connect_clicked(move |_| app.load_host_info());
     }
@@ -998,6 +1005,7 @@ pub fn build(application: &adw::Application) {
                             let mut s = app.pve_sampler.borrow_mut();
                             s.feed(snap);
                             app.host_info.update_live(&s.hist);
+                            app.pve_page.info.update_live(&s.hist);
                         }
                     });
                 }
