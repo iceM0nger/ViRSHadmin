@@ -1,10 +1,10 @@
 [package]
-name = "virsh-gui"
+name = "virshadmin"
 version = "0.0.1"
 edition = "2024"
 description = "libvirt VM manager in GTK4 + libadwaita, without the XML pain"
 license = "MIT"
-repository = "https://github.com/iceM0nger/ViRSH"
+repository = "https://github.com/iceM0nger/ViRSHadmin"
 
 [dependencies]
 adw = { version = "0.9", package = "libadwaita", features = ["v1_5"] }

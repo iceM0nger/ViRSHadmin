@@ -1,4 +1,4 @@
-//! Saved connections, in ~/.config/virsh-gui/connections.json
+//! Saved connections, in ~/.config/virshadmin/connections.json
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ pub struct Config {
 }
 
 fn path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("virsh-gui").join("connections.json")
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("virshadmin").join("connections.json")
 }
 
 impl Config {
@@ -35,8 +35,8 @@ impl Config {
                 Conn { name: "Local (session)".into(), uri: "qemu:///session".into() },
             ];
         }
-        // VIRSH_GUI_URI=test:///default virsh-gui  → handy for trying things out
-        if let Ok(uri) = std::env::var("VIRSH_GUI_URI") {
+        // VIRSHADMIN_URI=test:///default virshadmin  → handy for trying things out
+        if let Ok(uri) = std::env::var("VIRSHADMIN_URI") {
             if !c.connections.iter().any(|x| x.uri == uri) {
                 c.connections.insert(0, Conn { name: uri.clone(), uri: uri.clone() });
             }

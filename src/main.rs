@@ -8,7 +8,7 @@ use adw::prelude::*;
 fn main() -> gtk::glib::ExitCode {
     // libvirt prints every error to stderr by default; we show them as toasts instead
     virt::error::clear_error_callback();
-    let app = adw::Application::builder().application_id("dev.virsh.ViRSH").build();
+    let app = adw::Application::builder().application_id("io.github.icem0nger.ViRSHadmin").build();
     app.set_accels_for_action("win.new-vm", &["<Control>n"]);
     app.set_accels_for_action("win.refresh", &["F5", "<Control>r"]);
     for i in 1..=5 {

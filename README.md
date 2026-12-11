@@ -1,8 +1,8 @@
-# ViRSH
+# ViRSHadmin
 
 ![version](https://img.shields.io/badge/version-0.0.1-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
-A libvirt VM manager in GTK4 + libadwaita, made so you never have to touch domain XML.
+ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have to touch domain XML.
 (It's still there in the **XML** tab, for when you want it.)
 
 ## Features
@@ -21,15 +21,15 @@ Shortcuts: `Ctrl+N` new VM · `F5` refresh · `Alt+1…5` tabs
 
 ## Build (Arch)
 ```bash
-sudo pacman -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer
+pala -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer
 cargo build --release
-./target/release/virsh-gui
+./target/release/virshadmin
 ```
 Your user needs to be in the `libvirt` group for `qemu:///system`.
 
-Try it without real VMs: `VIRSH_GUI_URI=test:///default cargo run`
+Try it without real VMs: `VIRSHADMIN_URI=test:///default cargo run`
 
-Settings: `~/.config/virsh-gui/connections.json`
+Settings: `~/.config/virshadmin/connections.json`
 
 ## Tests
 `cargo test`: XML round-trip tests plus a full create → edit → snapshot → rename → delete run against libvirt's built-in test driver.

@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to ViRSH are listed here. The format follows
+All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
@@ -10,7 +10,7 @@ First release.
 
 ### Added
 - GTK4 + libadwaita window: connection picker and live VM list (state, CPU %, memory; refreshes every 2 s)
-- Connections: local `qemu:///system` and `qemu:///session`, remote hosts over SSH (key-based), custom URIs; saved in `~/.config/virsh-gui/connections.json`
+- Connections: local `qemu:///system` and `qemu:///session`, remote hosts over SSH (key-based), custom URIs; saved in `~/.config/virshadmin/connections.json`
 - Power controls: start, shut down, reboot, pause/resume, reset, force off; console through `virt-viewer`
 - **Overview** tab: state, CPU usage, memory, guest IP (DHCP lease or guest agent), autostart switch, firmware and machine type
 - **Hardware** tab with forms instead of XML: name, title, notes, vCPUs, threads per core, CPU model, memory, boot device, boot menu, display (SPICE/VNC/none) and video card
@@ -24,4 +24,4 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[0.0.1]: https://github.com/iceM0nger/ViRSH/releases/tag/v0.0.1
+[0.0.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.1

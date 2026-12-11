@@ -351,7 +351,7 @@ pub fn build(application: &adw::Application) {
 
     let window = adw::ApplicationWindow::builder()
         .application(application)
-        .title("ViRSH")
+        .title("ViRSHadmin")
         .default_width(1180)
         .default_height(760)
         .width_request(360)
@@ -373,7 +373,7 @@ pub fn build(application: &adw::Application) {
     theme.append(Some("Dark"), Some("win.theme::dark"));
     menu.append_submenu(Some("Theme"), &theme);
     let about = gio::Menu::new();
-    about.append(Some("About ViRSH"), Some("win.about"));
+    about.append(Some("About ViRSHadmin"), Some("win.about"));
     menu.append_section(None, &about);
     let menu_btn = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).build();
 
@@ -404,7 +404,7 @@ pub fn build(application: &adw::Application) {
 
     // ---- content
     let host_details = gtk::Label::builder().justify(gtk::Justification::Center).selectable(true).visible(false).build();
-    let host_page = adw::StatusPage::builder().icon_name("computer-symbolic").title("ViRSH").child(&host_details).vexpand(true).build();
+    let host_page = adw::StatusPage::builder().icon_name("computer-symbolic").title("ViRSHadmin").child(&host_details).vexpand(true).build();
     let host_tv = adw::ToolbarView::new();
     host_tv.add_top_bar(&adw::HeaderBar::new());
     host_tv.set_content(Some(&host_page));
@@ -534,7 +534,7 @@ pub fn build(application: &adw::Application) {
         "about",
         Box::new(|app| {
             let d = adw::AboutDialog::builder()
-                .application_name("ViRSH")
+                .application_name("ViRSHadmin")
                 .application_icon("computer-symbolic")
                 .version(env!("CARGO_PKG_VERSION"))
                 .comments("libvirt VM manager without the XML pain")

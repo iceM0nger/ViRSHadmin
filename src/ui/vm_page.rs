@@ -822,6 +822,6 @@ fn open_console(app: &Rc<App>) {
     let name = app.vm.name();
     match std::process::Command::new("virt-viewer").args(["--connect", &uri, "--wait", &name]).spawn() {
         Ok(_) => app.toast("Opening console…"),
-        Err(_) => app.toast("virt-viewer isn't installed (pacman -S virt-viewer)"),
+        Err(_) => app.toast("virt-viewer isn't installed (pala -S virt-viewer)"),
     }
 }
