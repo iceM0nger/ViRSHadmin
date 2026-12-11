@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install ViRSHadmin: binary, .desktop file and icon.
+# Install ViRSHadmin: binary, .desktop file, icon and the web UI user service.
 #   ./install.sh               -> per user, into ~/.local   (no root)
 #   sudo ./install.sh --system -> system wide, into /usr/local
 #   ./install.sh --uninstall   (add --system for the system-wide copy)
@@ -22,6 +22,11 @@ done
 bin="$prefix/bin/virshadmin"
 desktop="$prefix/share/applications/$APP_ID.desktop"
 icon="$prefix/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+if [ "$prefix" = /usr/local ]; then
+    unit=/usr/local/lib/systemd/user/virshadmin-web.service
+else
+    unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/virshadmin-web.service"
+fi
 
 refresh() {
     command -v update-desktop-database >/dev/null && update-desktop-database -q "$prefix/share/applications" || true
@@ -29,7 +34,7 @@ refresh() {
 }
 
 if [ "$uninstall" = 1 ]; then
-    rm -fv "$bin" "$desktop" "$icon"
+    rm -fv "$bin" "$desktop" "$icon" "$unit"
     refresh
     exit 0
 fi
@@ -48,9 +53,12 @@ install -Dm644 "data/$APP_ID.desktop" "$desktop"
 # absolute Exec so the launcher works even when $prefix/bin isn't on PATH
 sed -i "s|^Exec=.*|Exec=$bin|" "$desktop"
 install -Dm644 "data/icons/$APP_ID.svg" "$icon"
+install -Dm644 data/virshadmin-web.service "$unit"
+sed -i "s|^ExecStart=.*|ExecStart=$bin --web|" "$unit"
 refresh
 
 echo "Installed ViRSHadmin to $prefix"
+echo "Web UI only, as a service:  systemctl --user enable --now virshadmin-web"
 case ":$PATH:" in
     *":$prefix/bin:"*) ;;
     *) echo "Note: $prefix/bin is not on your PATH, so the launcher may not find virshadmin." ;;

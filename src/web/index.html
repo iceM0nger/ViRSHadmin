@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ViRSHadmin</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<style>
+:root {
+  --bg: #fafafb; --pane: #ebebed; --card: #ffffff; --fg: #1e1e24; --dim: rgba(30,30,36,.58);
+  --line: rgba(0,0,0,.08); --hover: rgba(0,0,0,.05); --sel: rgba(124,58,237,.12);
+  --accent: #7c3aed; --accent-fg: #fff; --green: #16a34a; --amber: #d97706; --red: #dc2626; --grey: #9ca3af;
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 2px 8px rgba(0,0,0,.05);
+  --r: 12px;
+}
+:root[data-theme="dark"] {
+  --bg: #1d1d21; --pane: #26262b; --card: #2d2d33; --fg: #f2f2f5; --dim: rgba(242,242,245,.6);
+  --line: rgba(255,255,255,.08); --hover: rgba(255,255,255,.06); --sel: rgba(167,139,250,.18);
+  --accent: #8b5cf6; --green: #4ade80; --amber: #fbbf24; --red: #f87171; --grey: #6b7280;
+  --shadow: 0 1px 2px rgba(0,0,0,.3);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #1d1d21; --pane: #26262b; --card: #2d2d33; --fg: #f2f2f5; --dim: rgba(242,242,245,.6);
+    --line: rgba(255,255,255,.08); --hover: rgba(255,255,255,.06); --sel: rgba(167,139,250,.18);
+    --accent: #8b5cf6; --green: #4ade80; --amber: #fbbf24; --red: #f87171; --grey: #6b7280;
+    --shadow: 0 1px 2px rgba(0,0,0,.3);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.45 Inter, Cantarell, "Segoe UI", Roboto, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input, select { font: inherit; color: inherit; }
+.hidden { display: none !important; }
+.dim { color: var(--dim); }
+.mono { font-family: ui-monospace, "JetBrains Mono", "Cascadia Code", monospace; font-size: .9em; }
+
+/* ---------- buttons & inputs */
+.btn { border: 0; border-radius: 9px; padding: 7px 14px; background: var(--hover); cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.btn:hover { filter: brightness(1.06); background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.primary { background: var(--accent); color: var(--accent-fg); }
+.btn.danger { background: color-mix(in srgb, var(--red) 16%, transparent); color: var(--red); }
+.btn.flat { background: transparent; }
+.btn.flat:hover { background: var(--hover); }
+.btn.icon { padding: 7px; width: 34px; height: 34px; justify-content: center; }
+input[type=text], input[type=password], input[type=number], select {
+  background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; min-width: 0;
+}
+input:focus, select:focus, .btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ---------- login */
+#login { min-height: 100%; display: grid; place-items: center; padding: 24px; }
+.login-card { background: var(--card); border-radius: 20px; box-shadow: var(--shadow); padding: 32px; width: min(380px, 100%); text-align: center; }
+.login-card img { width: 84px; height: 84px; }
+.login-card h1 { margin: 8px 0 4px; font-size: 26px; }
+.login-card form { display: grid; gap: 12px; margin-top: 20px; }
+.login-card .err { color: var(--red); min-height: 1.4em; font-size: .9em; }
+
+/* ---------- app shell */
+#app { display: grid; grid-template-columns: 300px 1fr; height: 100%; }
+aside { background: var(--pane); display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.side-head { display: flex; align-items: center; gap: 10px; padding: 12px 12px 8px; }
+.side-head img { width: 28px; height: 28px; }
+.side-head b { font-size: 16px; flex: 1; }
+.conn { margin: 0 12px 8px; }
+.conn select { width: 100%; }
+#vmlist { overflow: auto; padding: 4px 8px 12px; flex: 1; }
+.vm { display: flex; gap: 12px; align-items: center; padding: 9px 10px; border-radius: 10px; cursor: pointer; }
+.vm:hover { background: var(--hover); }
+.vm.sel { background: var(--sel); }
+.vm .t { flex: 1; min-width: 0; }
+.vm .n { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vm .s { font-size: 12.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar { height: 3px; background: var(--line); border-radius: 2px; margin-top: 5px; overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .6s; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--grey); }
+.dot.running { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.dot.paused { background: var(--amber); }
+.dot.crashed { background: var(--red); }
+.empty { text-align: center; padding: 40px 16px; color: var(--dim); }
+
+main { overflow: auto; min-width: 0; display: flex; flex-direction: column; }
+.head { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); padding: 10px 16px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.head h2 { margin: 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
+.head .grow { flex: 1; }
+.pill { border-radius: 99px; padding: 2px 10px; font-size: 12px; font-weight: 700; background: color-mix(in srgb, var(--grey) 22%, transparent); color: var(--dim); }
+.pill.running { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+.pill.paused { background: color-mix(in srgb, var(--amber) 18%, transparent); color: var(--amber); }
+.pill.crashed { background: color-mix(in srgb, var(--red) 18%, transparent); color: var(--red); }
+.tabs { display: flex; gap: 4px; padding: 10px 16px 0; overflow-x: auto; }
+.tab { border: 0; background: none; padding: 8px 14px; border-radius: 9px; cursor: pointer; font-weight: 600; color: var(--dim); }
+.tab.on { background: var(--sel); color: var(--fg); }
+.content { padding: 16px; max-width: 760px; width: 100%; margin: 0 auto; }
+.group { margin-bottom: 22px; }
+.group > h3 { font-size: 14px; margin: 0 0 8px 4px; display: flex; align-items: center; gap: 8px; }
+.group > h3 .grow { flex: 1; }
+.list { background: var(--card); border-radius: var(--r); box-shadow: var(--shadow); overflow: hidden; }
+.row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; min-height: 50px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row .lbl { flex: 1; min-width: 0; }
+.row .lbl small { display: block; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }
+.row input[type=text], .row input[type=number], .row select { width: 220px; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.stat { background: var(--card); border-radius: var(--r); box-shadow: var(--shadow); padding: 14px; }
+.stat small { color: var(--dim); display: block; font-size: 12.5px; }
+.stat b { font-size: 20px; display: block; margin-top: 2px; overflow-wrap: anywhere; }
+pre.xml { background: var(--card); border-radius: var(--r); box-shadow: var(--shadow); padding: 14px; overflow: auto; font-size: 12.5px; margin: 0; }
+.switch { position: relative; width: 42px; height: 24px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch span { position: absolute; inset: 0; background: var(--line); border-radius: 99px; transition: .2s; cursor: pointer; }
+.switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: .2s; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(18px); }
+.host { text-align: center; padding: 60px 16px; }
+.host img { width: 110px; height: 110px; }
+.host h2 { margin: 12px 0 4px; }
+.back { display: none; }
+
+#toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: grid; gap: 8px; z-index: 10; width: min(520px, calc(100% - 32px)); }
+.toast { background: #2b2b31; color: #fff; padding: 10px 16px; border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.3); animation: up .2s ease-out; }
+.toast.err { background: #7f1d1d; }
+@keyframes up { from { transform: translateY(10px); opacity: 0; } }
+
+dialog { border: 0; border-radius: 16px; background: var(--card); color: var(--fg); box-shadow: 0 20px 60px rgba(0,0,0,.35); padding: 22px; width: min(420px, calc(100% - 32px)); }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog h3 { margin: 0 0 6px; }
+dialog .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
+
+@media (max-width: 760px) {
+  #app { grid-template-columns: 1fr; }
+  #app.detail aside { display: none; }
+  #app:not(.detail) main { display: none; }
+  .back { display: inline-flex; }
+  .row { flex-wrap: wrap; }
+  .row input[type=text], .row input[type=number], .row select { width: 100%; }
+  .head h2 { max-width: 60vw; }
+}
+</style>
+</head>
+<body>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10M5.6 6.6a9 9 0 1 0 12.8 0"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-reboot" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h.01M11 15h6"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4M5 16v-4h14v4"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h2l2-2h6l2 2h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+</svg>
+
+<section id="login" class="hidden">
+  <div class="login-card">
+    <img src="/icon.svg" alt="">
+    <h1>ViRSHadmin</h1>
+    <div class="dim">This web UI is password protected. The password is set in the desktop app under Settings → Web UI.</div>
+    <form id="loginForm">
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password" required autofocus>
+      <button class="btn primary" type="submit">Sign in</button>
+      <div class="err" id="loginErr"></div>
+    </form>
+  </div>
+</section>
+
+<div id="app" class="hidden">
+  <aside>
+    <div class="side-head">
+      <img src="/icon.svg" alt=""><b>ViRSHadmin</b>
+      <button class="btn icon flat" id="themeBtn" title="Theme: system / light / dark"><svg class="i"><use href="#i-moon"/></svg></button>
+      <button class="btn icon flat" id="logoutBtn" title="Sign out"><svg class="i"><use href="#i-out"/></svg></button>
+    </div>
+    <div class="conn"><select id="connSel" aria-label="Connection"></select></div>
+    <div id="vmlist"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<div id="toasts"></div>
+<dialog id="confirm"><h3 id="cTitle"></h3><div class="dim" id="cBody"></div><div class="acts"><button class="btn" id="cNo">Cancel</button><button class="btn danger" id="cYes">OK</button></div></dialog>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const icon = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
+const fmtKiB = k => { const g = k / 1048576; return g >= 1 ? (Math.round(g * 10) / 10) + " GiB" : Math.round(k / 1024) + " MiB"; };
+
+let S = { state: null, sel: null, vm: null, tab: "overview", busy: false };
+
+// ---------- theme
+const themes = ["system", "light", "dark"];
+function applyTheme(t) {
+  if (t === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", t);
+  $("#themeBtn").title = "Theme: " + t;
+}
+let theme = "system";
+try { theme = localStorage.getItem("vsa-theme") || "system"; } catch (_) {}
+applyTheme(theme);
+$("#themeBtn").onclick = () => {
+  theme = themes[(themes.indexOf(theme) + 1) % 3];
+  try { localStorage.setItem("vsa-theme", theme); } catch (_) {}
+  applyTheme(theme); toast("Theme: " + theme);
+};
+
+// ---------- helpers
+function toast(msg, err) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : ""); t.textContent = msg;
+  $("#toasts").append(t); setTimeout(() => t.remove(), err ? 7000 : 3000);
+}
+async function api(path, method = "GET", body) {
+  const opt = { method, credentials: "same-origin", headers: {} };
+  if (method !== "GET") { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body || {}); }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && !path.endsWith("/login")) { showLogin(); throw new Error("login required"); }
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function confirmBox(title, body, ok = "OK") {
+  return new Promise(res => {
+    const d = $("#confirm"); $("#cTitle").textContent = title; $("#cBody").textContent = body; $("#cYes").textContent = ok;
+    $("#cYes").onclick = () => { d.close(); res(true); };
+    $("#cNo").onclick = () => { d.close(); res(false); };
+    d.showModal();
+  });
+}
+const vmPath = n => "/api/vm/" + encodeURIComponent(n);
+
+// ---------- login
+function showLogin() { $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); stopPoll(); }
+async function login(pw) {
+  try {
+    await api("/api/login", "POST", { password: pw });
+    history.replaceState(null, "", "/");
+    $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
+    $("#loginErr").textContent = ""; start();
+  } catch (e) { $("#loginErr").textContent = "Wrong password."; showLogin(); }
+}
+$("#loginForm").onsubmit = e => { e.preventDefault(); login($("#password").value); $("#password").value = ""; };
+$("#logoutBtn").onclick = async () => { await api("/api/logout", "POST").catch(() => {}); showLogin(); };
+
+// ---------- polling
+let timer = null, ticks = 0;
+function stopPoll() { clearInterval(timer); timer = null; }
+async function start() { await refresh(); stopPoll(); timer = setInterval(refresh, 2000); }
+async function refresh() {
+  if (document.hidden) return;
+  try {
+    S.state = await api("/api/state");
+    $("#logoutBtn").classList.toggle("hidden", !S.state.auth);
+    renderSide();
+    if (S.sel) {
+      if (!S.state.vms.some(v => v.name === S.sel)) { S.sel = null; S.vm = null; }
+      if (++ticks % 5 === 0) loadVm(false); else renderMain(false);
+    } else renderMain();
+  } catch (e) { if (e.message !== "login required") toast(e.message, true); }
+}
+
+// ---------- sidebar
+function renderSide() {
+  const st = S.state, sel = $("#connSel");
+  const opts = st.connections.map((c, i) => `<option value="${i}" ${c.uri === st.uri ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  if (sel.innerHTML !== opts) sel.innerHTML = opts;
+  const list = $("#vmlist");
+  if (st.error) { list.innerHTML = `<div class="empty">Can't connect<br><small>${esc(st.error)}</small></div>`; return; }
+  if (!st.vms.length) { list.innerHTML = `<div class="empty">No VMs on this connection</div>`; return; }
+  list.innerHTML = st.vms.map(v => `
+    <div class="vm ${v.name === S.sel ? "sel" : ""}" data-n="${esc(v.name)}" tabindex="0">
+      <span class="dot ${v.state}"></span>
+      <div class="t"><div class="n">${esc(v.title || v.name)}</div>
+        <div class="s">${esc(v.state_label)} · ${v.vcpus} vCPU · ${fmtKiB(v.max_mem_kib)}${v.state === "running" ? ` · ${v.cpu}% CPU` : ""}</div>
+        ${v.state === "running" ? `<div class="bar"><i style="width:${v.cpu}%"></i></div>` : ""}
+      </div></div>`).join("");
+  list.querySelectorAll(".vm").forEach(el => {
+    const go = () => select(el.dataset.n);
+    el.onclick = go; el.onkeydown = e => { if (e.key === "Enter") go(); };
+  });
+}
+$("#connSel").onchange = async e => {
+  try { S.sel = null; S.vm = null; S.state = await api("/api/connect", "POST", { index: +e.target.value }); renderSide(); renderMain(); }
+  catch (err) { toast(err.message, true); }
+};
+async function select(name) { S.sel = name; S.vm = null; $("#app").classList.add("detail"); renderSide(); renderMain(); await loadVm(true); }
+async function loadVm(full) {
+  if (!S.sel) return;
+  try {
+    const v = await api(vmPath(S.sel));
+    if (v.name !== S.sel) return;
+    const changed = JSON.stringify(v) !== JSON.stringify(S.vm);
+    S.vm = v;
+    if (full) $("#main").dataset.vm = ""; // force: new VM or after an action
+    if (full || (changed && S.tab !== "hardware")) renderMain(true); // still skips redraw while typing
+
+    else renderMain(false);
+  }
+  catch (e) { toast(e.message, true); }
+}
+
+// ---------- main pane
+function summary() { return S.state?.vms.find(v => v.name === S.sel); }
+function renderMain(full = true) {
+  const m = $("#main");
+  if (!S.sel) {
+    $("#app").classList.remove("detail");
+    const h = S.state?.host;
+    m.innerHTML = `<div class="host"><img src="/icon.svg" alt=""><h2>${esc(h?.hostname || "ViRSHadmin")}</h2>
+      ${h ? `<div class="dim">${esc(h.cpu_model)} · ${h.cpus} CPUs · ${fmtKiB(h.mem_kib)} RAM (${fmtKiB(h.free_kib)} free)<br>${esc(h.driver)} driver · libvirt ${esc(h.libvirt)}</div>
+      <p class="mono dim">${esc(S.state.uri)}</p><p class="dim">Pick a VM on the left.</p>` : ""}</div>`;
+    return;
+  }
+  const v = summary();
+  if (!v) return;
+  const editing = m.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName);
+  // keep forms stable while the user types; only refresh the live bits
+  if (!full && m.dataset.vm === S.sel && m.dataset.tab === S.tab) { liveBits(v); return; }
+  if (editing && m.dataset.vm === S.sel && m.dataset.tab === S.tab) { liveBits(v); return; }
+  m.dataset.vm = S.sel; m.dataset.tab = S.tab;
+  const act = v.state !== "off" && v.state !== "crashed";
+  m.innerHTML = `
+    <div class="head">
+      <button class="btn icon flat back" id="backBtn" title="Back">${icon("back")}</button>
+      <h2>${esc(v.title || v.name)}</h2><span class="pill ${v.state}" id="pill">${esc(v.state_label)}</span>
+      <span class="grow"></span>
+      ${v.state === "paused" ? `<button class="btn primary" data-a="resume">${icon("play")}Resume</button>`
+        : `<button class="btn primary" data-a="start" ${act ? "disabled" : ""}>${icon("play")}Start</button>`}
+      <button class="btn" data-a="shutdown" ${v.state === "running" ? "" : "disabled"}>${icon("power")}Shut down</button>
+      <button class="btn icon" data-a="reboot" title="Reboot" ${v.state === "running" ? "" : "disabled"}>${icon("reboot")}</button>
+      <button class="btn icon" data-a="pause" title="Pause" ${v.state === "running" ? "" : "disabled"}>${icon("pause")}</button>
+      <button class="btn icon danger" data-a="force-off" title="Force off" ${act ? "" : "disabled"}>${icon("stop")}</button>
+    </div>
+    <div class="tabs">${["overview", "hardware", "devices", "snapshots", "xml"].map(t =>
+      `<button class="tab ${S.tab === t ? "on" : ""}" data-t="${t}">${t === "xml" ? "XML" : t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div>
+    <div class="content" id="pane">${S.vm ? pane(v, S.vm) : `<div class="empty">Loading…</div>`}</div>`;
+  $("#backBtn").onclick = () => { S.sel = null; S.vm = null; renderSide(); renderMain(); };
+  m.querySelectorAll("[data-a]").forEach(b => b.onclick = () => power(b.dataset.a));
+  m.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { S.tab = b.dataset.t; renderMain(); });
+  if (S.vm) wirePane(v, S.vm);
+}
+function liveBits(v) {
+  const c = $("#cpuStat"); if (c) c.textContent = v.state === "running" ? v.cpu + " %" : "—";
+  const mm = $("#memStat"); if (mm) mm.textContent = v.state !== "off" ? `${fmtKiB(v.mem_kib)} / ${fmtKiB(v.max_mem_kib)}` : fmtKiB(v.max_mem_kib);
+  const p = $("#pill"); if (p && p.textContent !== v.state_label) renderMain();
+}
+
+function pane(v, d) {
+  if (S.tab === "overview") {
+    const fw = d.uefi ? (d.secure_boot ? "UEFI + Secure Boot" : "UEFI") : "BIOS";
+    return `
+    <div class="kv group">
+      <div class="stat"><small>CPU</small><b id="cpuStat">${v.state === "running" ? v.cpu + " %" : "—"}</b></div>
+      <div class="stat"><small>Memory</small><b id="memStat">${v.state !== "off" ? `${fmtKiB(v.mem_kib)} / ${fmtKiB(v.max_mem_kib)}` : fmtKiB(v.max_mem_kib)}</b></div>
+      <div class="stat"><small>vCPUs</small><b>${d.vcpus}</b></div>
+      <div class="stat"><small>IP address</small><b class="mono" style="font-size:15px">${d.ips.length ? d.ips.map(esc).join("<br>") : "—"}</b></div>
+    </div>
+    <div class="group"><h3>System</h3><div class="list">
+      <div class="row"><div class="lbl">Start with host<small>Autostart when libvirt starts</small></div>
+        <label class="switch"><input type="checkbox" id="autostart" ${v.autostart ? "checked" : ""}><span></span></label></div>
+      <div class="row"><div class="lbl">Firmware<small>${fw}</small></div></div>
+      <div class="row"><div class="lbl">Machine<small>${esc(d.arch)} ${esc(d.machine)}</small></div></div>
+      <div class="row"><div class="lbl">Display<small>${esc(d.graphics)} · video ${esc(d.video)}${d.tpm ? " · TPM 2.0" : ""}</small></div></div>
+      ${d.description ? `<div class="row"><div class="lbl">Notes<small>${esc(d.description)}</small></div></div>` : ""}
+    </div></div>`;
+  }
+  if (S.tab === "hardware") {
+    const modes = [["", "Hypervisor default"], ["host-passthrough", "Host passthrough (fastest)"], ["host-model", "Host model"], ["maximum", "Maximum"], ["custom", "Custom model"]];
+    const boots = [["hd", "Hard disk"], ["cdrom", "CD/DVD"], ["network", "Network (PXE)"]];
+    return `
+    ${v.state !== "off" ? `<div class="group dim">The VM is running: changes are saved now and apply after a full shut down and start.</div>` : ""}
+    <div class="group"><h3>General</h3><div class="list">
+      <div class="row"><div class="lbl">Display title</div><input type="text" id="fTitle" value="${esc(d.title)}" placeholder="${esc(d.name)}"></div>
+    </div></div>
+    <div class="group"><h3>CPU and memory</h3><div class="list">
+      <div class="row"><div class="lbl">vCPUs${d.threads > 1 ? `<small>${d.threads} threads per core: keep it a multiple of ${d.threads}</small>` : ""}</div><input type="number" id="fCpu" min="1" max="1024" value="${d.vcpus}"></div>
+      <div class="row"><div class="lbl">CPU model</div><select id="fMode">${modes.map(([k, l]) => `<option value="${k}" ${d.cpu_mode === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="row"><div class="lbl">Memory (GiB)</div><input type="number" id="fMem" min="0.25" step="0.25" value="${(d.memory_mib / 1024).toFixed(2).replace(/\.?0+$/, "")}"></div>
+    </div></div>
+    <div class="group"><h3>Boot</h3><div class="list">
+      <div class="row"><div class="lbl">Boot from${d.per_device_boot ? "<small>Set per device in the XML</small>" : ""}</div><select id="fBoot" ${d.per_device_boot ? "disabled" : ""}>${boots.map(([k, l]) => `<option value="${k}" ${d.boot === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="row"><div class="lbl">Show boot menu</div><label class="switch"><input type="checkbox" id="fMenu" ${d.boot_menu ? "checked" : ""}><span></span></label></div>
+    </div></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button class="btn" id="fRevert">Revert</button><button class="btn primary" id="fSave">Apply</button></div>`;
+  }
+  if (S.tab === "devices") {
+    return `
+    <div class="group"><h3>Disks and CD/DVD</h3><div class="list">
+      ${d.disks.map(k => `<div class="row">${icon(k.device === "cdrom" ? "disc" : "disk")}
+        <div class="lbl">${k.device === "cdrom" ? "CD/DVD" : "Disk"} ${esc(k.target)}<small class="mono">${esc(k.source || "Empty")}</small><small>${esc(k.bus)} · ${esc(k.format || "—")}</small></div>
+        ${k.device === "cdrom" ? `<input type="text" placeholder="/path/to/image.iso" data-iso="${esc(k.target)}"><button class="btn" data-ins="${esc(k.target)}">Insert</button>${k.source ? `<button class="btn flat" data-ej="${esc(k.target)}">Eject</button>` : ""}` : ""}
+      </div>`).join("") || `<div class="row dim">No disks</div>`}
+    </div></div>
+    <div class="group"><h3>Network</h3><div class="list">
+      ${d.nics.map(n => `<div class="row">${icon("net")}<div class="lbl">${n.kind === "network" ? `Virtual network “${esc(n.source)}”` : n.kind === "bridge" ? `Bridge ${esc(n.source)}` : esc(n.kind + " " + n.source)}<small class="mono">${esc(n.model || "default")} · ${esc(n.mac)}</small></div></div>`).join("") || `<div class="row dim">No network interfaces</div>`}
+    </div></div>
+    <div class="group"><h3>PCI passthrough</h3><div class="list">
+      ${d.hostdevs.map(h => `<div class="row">${icon("chip")}<div class="lbl">${esc(h.kind.toUpperCase())} <span class="mono">${esc(h.address)}</span></div></div>`).join("") || `<div class="row dim">None</div>`}
+    </div></div>
+    <div class="dim" style="font-size:13px">Adding or removing devices is done in the desktop app.</div>`;
+  }
+  if (S.tab === "snapshots") {
+    const now = new Date(), stamp = `snap-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+    return `
+    <div class="group"><h3>Take snapshot</h3><div class="list"><div class="row">
+      <input type="text" id="sName" value="${stamp}" style="flex:1;width:auto"><input type="text" id="sDesc" placeholder="Description (optional)" style="flex:1;width:auto">
+      <button class="btn primary" id="sTake">${icon("cam")}Take</button></div></div></div>
+    <div class="group"><h3>Snapshots</h3><div class="list">
+      ${d.snapshots.map(s => `<div class="row">${icon("cam")}<div class="lbl">${esc(s.name)}${s.current ? " <span class='pill running'>current</span>" : ""}
+        <small>${new Date(s.created * 1000).toLocaleString()} · ${esc(s.state)}${s.description ? " · " + esc(s.description) : ""}</small></div>
+        <button class="btn" data-rev="${esc(s.name)}">Revert</button><button class="btn danger" data-del="${esc(s.name)}">Delete</button></div>`).join("") || `<div class="row dim">No snapshots yet</div>`}
+    </div></div>`;
+  }
+  return `<div class="group dim">Read-only here. Edit raw XML in the desktop app.</div><pre class="xml mono" id="xml">Loading…</pre>`;
+}
+
+function wirePane(v, d) {
+  const n = d.name;
+  const as = $("#autostart");
+  if (as) as.onchange = () => act(vmPath(n) + "/autostart", { on: as.checked }, as.checked ? "Will start with the host" : "Autostart off");
+  if ($("#fSave")) {
+    $("#fRevert").onclick = () => renderMain();
+    $("#fSave").onclick = () => act(vmPath(n) + "/config", {
+      title: $("#fTitle").value, vcpus: +$("#fCpu").value, memory_mib: Math.round(+$("#fMem").value * 1024),
+      cpu_mode: $("#fMode").value, boot: $("#fBoot").value, boot_menu: $("#fMenu").checked,
+    }, v.state !== "off" ? "Saved — applies after the VM restarts" : "Saved");
+  }
+  document.querySelectorAll("[data-ins]").forEach(b => b.onclick = () => {
+    const path = document.querySelector(`[data-iso="${CSS.escape(b.dataset.ins)}"]`).value.trim();
+    if (!path) return toast("Enter the ISO path on the host", true);
+    act(vmPath(n) + "/media", { target: b.dataset.ins, path }, "Disc inserted");
+  });
+  document.querySelectorAll("[data-ej]").forEach(b => b.onclick = () => act(vmPath(n) + "/media", { target: b.dataset.ej, path: "" }, "Ejected"));
+  if ($("#sTake")) $("#sTake").onclick = () => act(vmPath(n) + "/snapshots", { name: $("#sName").value, description: $("#sDesc").value }, "Snapshot taken");
+  document.querySelectorAll("[data-rev]").forEach(b => b.onclick = async () => {
+    if (await confirmBox(`Revert to “${b.dataset.rev}”?`, "The VM's current state is lost unless you snapshot it first.", "Revert"))
+      act(vmPath(n) + "/snapshots/" + encodeURIComponent(b.dataset.rev) + "/revert", {}, "Reverted");
+  });
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+    if (await confirmBox(`Delete snapshot “${b.dataset.del}”?`, "This can't be undone.", "Delete"))
+      act(vmPath(n) + "/snapshots/" + encodeURIComponent(b.dataset.del), {}, "Snapshot deleted", "DELETE");
+  });
+  if ($("#xml")) api(vmPath(n) + "/xml").then(r => { $("#xml").textContent = r.xml; }).catch(e => { $("#xml").textContent = e.message; });
+}
+
+async function act(path, body, ok, method = "POST") {
+  if (S.busy) return; S.busy = true;
+  try { await api(path, method, body); toast(ok); await refresh(); await loadVm(true); }
+  catch (e) { toast(e.message, true); }
+  finally { S.busy = false; }
+}
+const labels = { start: "Starting…", shutdown: "Shutdown requested", reboot: "Reboot requested", "force-off": "Powered off", pause: "Paused", resume: "Resumed", reset: "Reset" };
+async function power(a) {
+  if (a === "force-off" && !(await confirmBox("Force off?", "Like pulling the power cord: unsaved work in the guest is lost.", "Force off"))) return;
+  act(vmPath(S.sel) + "/action", { action: a }, labels[a] || "Done");
+}
+
+// ---------- boot
+(async () => {
+  try { await api("/api/state"); $("#app").classList.remove("hidden"); start(); }
+  catch (_) { showLogin(); }
+})();
+document.addEventListener("visibilitychange", () => { if (!document.hidden && timer) refresh(); });
+</script>
+</body>
+</html>

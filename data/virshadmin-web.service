@@ -1,0 +1,15 @@
+# ViRSHadmin web UI without the desktop window (user service).
+# Installed by install.sh; turn on with:
+#   systemctl --user enable --now virshadmin-web
+# To keep it running while you're logged out:  loginctl enable-linger $USER
+[Unit]
+Description=ViRSHadmin web UI (libvirt VM manager)
+After=network-online.target libvirtd.service
+
+[Service]
+ExecStart=/usr/local/bin/virshadmin --web
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

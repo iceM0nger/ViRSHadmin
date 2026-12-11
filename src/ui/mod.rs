@@ -33,6 +33,11 @@ pub const CSS: &str = r#"
 .stat-big { font-size: 1.6em; font-weight: 800; }
 "#;
 
+thread_local! {
+    /// `--no-web` on the command line: skip the web UI for this run
+    pub static NO_WEB: Cell<bool> = const { Cell::new(false) };
+}
+
 pub struct Row {
     pub dot: gtk::Box,
     pub name: gtk::Label,
@@ -62,6 +67,8 @@ pub struct App {
     pub refreshing: Cell<bool>,
     pub cpu: RefCell<HashMap<String, (u64, Instant, f64)>>,
     pub vm: vm_page::VmPage,
+    pub web: RefCell<Option<crate::web::WebHandle>>,
+    pub web_error: RefCell<Option<String>>,
 }
 
 impl App {
@@ -82,6 +89,45 @@ impl App {
                 done(&app, r);
             }
         });
+    }
+
+    /// Start (or restart) the built-in web UI with the current settings.
+    pub fn start_web(&self) {
+        self.stop_web();
+        let (opts, ok) = {
+            let cfg = self.config.borrow();
+            let password = cfg.web.password.clone();
+            let uri = self.uri();
+            let uri = if uri.is_empty() { cfg.last.clone().unwrap_or_else(|| "qemu:///system".into()) } else { uri };
+            (
+                crate::web::WebOptions { port: cfg.web.port, lan: cfg.web.lan, password, connections: cfg.connections.clone(), uri },
+                cfg.web.enabled,
+            )
+        };
+        if !ok {
+            return;
+        }
+        match crate::web::start(opts) {
+            Ok(h) => {
+                *self.web.borrow_mut() = Some(h);
+                *self.web_error.borrow_mut() = None;
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let hint = if msg.contains("in use") {
+                    " (is `virshadmin --web` already running? It serves the same UI.)"
+                } else {
+                    ""
+                };
+                *self.web_error.borrow_mut() = Some(format!("{msg}{hint}"));
+            }
+        }
+    }
+
+    pub fn stop_web(&self) {
+        if let Some(h) = self.web.borrow_mut().take() {
+            h.stop();
+        }
     }
 
     pub fn toast(&self, msg: &str) {
@@ -458,6 +504,8 @@ pub fn build(application: &adw::Application) {
         refreshing: Cell::new(false),
         cpu: RefCell::new(HashMap::new()),
         vm,
+        web: RefCell::new(None),
+        web_error: RefCell::new(None),
     });
     app.vm.wire(&app);
 
@@ -589,6 +637,18 @@ pub fn build(application: &adw::Application) {
         });
     }
     app.connect_index(start_idx);
+
+    // web UI runs alongside the window (Settings → Web UI, or --no-web to skip)
+    if !NO_WEB.with(|n| n.get()) {
+        app.start_web();
+    }
+    {
+        let app = app.clone();
+        window.connect_close_request(move |_| {
+            app.stop_web();
+            glib::Propagation::Proceed
+        });
+    }
 
     // live refresh
     {

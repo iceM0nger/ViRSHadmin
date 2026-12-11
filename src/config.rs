@@ -20,6 +20,47 @@ pub struct Config {
     /// window background opacity, 0.3..=1.0
     #[serde(default)]
     pub opacity: Option<f64>,
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WebConfig {
+    /// start the web UI together with the desktop app (on by default)
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// listen on all interfaces instead of 127.0.0.1
+    #[serde(default)]
+    pub lan: bool,
+    /// web UI password; empty = no password (open to anyone who can reach it)
+    #[serde(default)]
+    pub password: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_port() -> u16 {
+    8090
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        WebConfig { enabled: true, port: default_port(), lan: false, password: String::new() }
+    }
+}
+
+/// Random hex string from the kernel RNG (16 bytes → 32 chars).
+pub fn new_token() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut b);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn path() -> PathBuf {
@@ -54,7 +95,15 @@ impl Config {
             let _ = std::fs::create_dir_all(d);
         }
         if let Ok(s) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(p, s);
+            // holds the web UI password: owner-only
+            use std::os::unix::fs::OpenOptionsExt;
+            let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p);
+            if let Ok(mut f) = f {
+                use std::io::Write;
+                let _ = f.write_all(&s);
+            }
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
         }
     }
 }

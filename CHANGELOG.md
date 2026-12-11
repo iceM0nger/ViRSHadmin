@@ -4,6 +4,32 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.0] - 2026-12-11
+
+### Added
+- **Web UI**: manage VMs from any browser, on this PC, a phone or another machine. It has:
+  - a VM list with live state and CPU %, plus start, shut down, reboot, pause/resume and force off
+  - an Overview tab with CPU, memory, IP addresses, firmware and an autostart switch
+  - a Hardware tab: title, vCPUs, CPU model, memory, boot device and boot menu
+  - a Devices tab listing disks, NICs and PCI passthrough, with CD/DVD insert and eject
+  - a Snapshots tab to take, revert and delete snapshots, and a read-only XML tab
+  - a connection switcher, light/dark theme and a phone layout
+- The web UI starts together with the desktop app (on by default, port 8090, this PC only)
+- `virshadmin --web` runs only the web UI, with no window, for servers. A systemd user unit `virshadmin-web.service` is installed by `install.sh`
+- Command-line options: `--web`, `--no-web`, `--port`, `--lan`, `--uri`, `--help`, `--version`
+- Settings → **Web UI** has:
+  - an on/off switch
+  - the address, with open and copy buttons
+  - the port
+  - **Allow other devices**, to listen on the network
+  - **Password**: none at first; generate a random one or set your own
+- JSON API at `/api/…` for scripts (`Authorization: Bearer <password>`)
+
+### Security
+- With a password set, browsers sign in once and get an HttpOnly, SameSite=Strict session cookie. Changing the password or restarting signs every browser out
+- State-changing requests must be JSON, so other websites can't trigger them from your browser. Pages are sent with CSP and anti-framing headers
+- `~/.config/virshadmin/connections.json` is now readable by you only (it holds the web password)
+
 ## [0.0.3] - 2026-12-11
 
 ### Added
@@ -44,6 +70,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.0]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.0
 [0.0.3]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.3
 [0.0.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.2
 [0.0.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.0.1
