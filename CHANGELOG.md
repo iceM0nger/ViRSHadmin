@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.20] - 2026-12-11
 
 ### Changed
 - **Coloured icons everywhere:** every row on Info, Overview, Hardware, Devices, Snapshots, Settings and the dialogs, and every graph card, now has a small coloured icon that says what it's about: CPU violet, memory cyan, disks blue, network green, display pink, firmware and boot amber, USB orange, PCI passthrough teal and so on
@@ -180,6 +180,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.20]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.20
 [0.1.10]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.10
 [0.1.9]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.9
 [0.1.8]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.8
