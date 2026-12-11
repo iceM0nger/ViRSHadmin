@@ -4,6 +4,10 @@
 //!   /etc/libvirt/hooks/qemu                                  dispatcher
 //!   /etc/libvirt/hooks/qemu.d/<vm>/prepare/begin/*.sh        before start
 //!
+//! When `qemu` is someone else's script that doesn't run those folders,
+//! ViRSHadmin leaves it alone and adds `qemu.d/virshadmin` instead:
+//! libvirt 6.5+ runs every executable file in qemu.d/ as well.
+//!
 //! libvirt calls `qemu <vm> prepare begin -` before it sets anything up for
 //! the VM; a script exiting non-zero stops the VM from starting. Writing
 //! there needs root, so saves go through pkexec (your password prompt).
@@ -54,6 +58,15 @@ elif [ -d "$HOOKPATH" ]; then
 fi
 "#;
 
+/// The same runner as a qemu.d/ drop-in, next to someone else's qemu hook.
+pub const DROPIN_NAME: &str = "virshadmin";
+
+pub fn dropin() -> String {
+    DISPATCHER
+        .replace("# Installed by ViRSHadmin.", "# Installed by ViRSHadmin (qemu.d drop-in, next to your own qemu hook).")
+        .replace("BASEDIR=\"$(dirname \"$0\")\"", "BASEDIR=\"$(dirname \"$(dirname \"$0\")\")\"")
+}
+
 pub fn template(vm: &str) -> String {
     format!(
         r#"#!/bin/bash
@@ -80,15 +93,23 @@ pub enum Dispatcher {
     Ours,
     /// someone else's that runs qemu.d/<vm>/<op>/<sub> the same way
     Compatible,
-    /// some other hook script: ours would never run
+    /// some other hook script, and no drop-in yet: saving adds qemu.d/virshadmin
     Foreign,
+    /// some other hook script, with our qemu.d/virshadmin next to it
+    DropIn,
 }
 
 pub fn dispatcher_kind(content: Option<&str>) -> Dispatcher {
     match content {
         None => Dispatcher::Missing,
         Some(c) if c.contains("Installed by ViRSHadmin") => Dispatcher::Ours,
-        Some(c) if c.contains("qemu.d/$GUEST_NAME/$HOOK_NAME/$STATE_NAME") || c.contains("qemu.d/${GUEST_NAME}/${HOOK_NAME}/${STATE_NAME}") => Dispatcher::Compatible,
+        Some(c)
+            if ["qemu.d/$GUEST_NAME/$HOOK_NAME/$STATE_NAME", "qemu.d/${GUEST_NAME}/${HOOK_NAME}/${STATE_NAME}", "qemu.d/$1/$2/$3", "qemu.d/${1}/${2}/${3}"]
+                .iter()
+                .any(|p| c.contains(p)) =>
+        {
+            Dispatcher::Compatible
+        }
         Some(_) => Dispatcher::Foreign,
     }
 }
@@ -108,7 +129,10 @@ pub struct Status {
 
 pub fn status(vm: &str) -> Status {
     let base = hooks_dir();
-    let dispatcher = dispatcher_kind(fs::read_to_string(base.join("qemu")).ok().as_deref());
+    let mut dispatcher = dispatcher_kind(fs::read_to_string(base.join("qemu")).ok().as_deref());
+    if dispatcher == Dispatcher::Foreign && base.join("qemu.d").join(DROPIN_NAME).exists() {
+        dispatcher = Dispatcher::DropIn;
+    }
     let dir = before_start_dir(&base, vm);
     let script = fs::read_to_string(dir.join(SCRIPT)).ok();
     let mut others = Vec::new();
@@ -161,9 +185,6 @@ pub fn save(vm: &str, script: &str) -> Result<()> {
         bail!("this VM's name can't be used as a folder name");
     }
     let st = status(vm);
-    if st.dispatcher == Dispatcher::Foreign {
-        bail!("{} is someone else's hook script; ViRSHadmin won't replace it. Make it run qemu.d/<vm>/<operation>/<sub-operation>/ scripts, then try again", st.base.join("qemu").display());
-    }
     let mut body = script.replace("\r\n", "\n");
     if !body.ends_with('\n') {
         body.push('\n');
@@ -172,10 +193,18 @@ pub fn save(vm: &str, script: &str) -> Result<()> {
         body.insert_str(0, "#!/bin/bash\n");
     }
     install_file(&before_start_dir(&st.base, vm).join(SCRIPT), &body)?;
-    if st.dispatcher == Dispatcher::Missing {
-        install_file(&st.base.join("qemu"), DISPATCHER)?;
+    match st.dispatcher {
+        Dispatcher::Missing => install_file(&st.base.join("qemu"), DISPATCHER)?,
+        Dispatcher::Foreign => install_file(&st.base.join("qemu.d").join(DROPIN_NAME), &dropin())?,
+        _ => {}
     }
     Ok(())
+}
+
+/// Lines that call virsh (not comments): a hook calling back into libvirt
+/// can hang it, since libvirt waits for the hook.
+pub fn calls_virsh(script: &str) -> bool {
+    script.lines().map(|l| l.split('#').next().unwrap_or("")).any(|l| l.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).any(|w| w == "virsh"))
 }
 
 pub fn remove(vm: &str) -> Result<()> {
@@ -251,6 +280,8 @@ mod tests {
         let helper = "GUEST_NAME=\"$1\"\nHOOKPATH=\"$BASEDIR/qemu.d/$GUEST_NAME/$HOOK_NAME/$STATE_NAME\"\n";
         assert_eq!(dispatcher_kind(Some(helper)), Dispatcher::Compatible);
         assert_eq!(dispatcher_kind(Some("#!/bin/sh\nlogger hi\n")), Dispatcher::Foreign);
+        assert_eq!(dispatcher_kind(Some("exec \"/etc/libvirt/hooks/qemu.d/$1/$2/$3\"")), Dispatcher::Compatible);
+        assert!(calls_virsh("env LC_ALL=C virsh net-info default | grep x") && !calls_virsh("# virsh net-start\necho ok") && !calls_virsh("virshadmin"));
         assert!(!safe_name("../etc") && !safe_name("") && safe_name("win_11-gpu"));
     }
 
@@ -281,6 +312,16 @@ mod tests {
         assert!(!Command::new(base.join("qemu")).args(["vm1", "prepare", "begin", "-"]).status().unwrap().success());
         remove("vm1").unwrap();
         assert!(status("vm1").script.is_none());
+
+        // someone else's qemu hook stays; a qemu.d drop-in runs ours
+        fs::write(base.join("qemu"), "#!/bin/sh\nlogger theirs\n").unwrap();
+        assert_eq!(status("vm1").dispatcher, Dispatcher::Foreign);
+        save("vm1", &format!("echo \"$1 $2 $3\" > {}", mark.display())).unwrap();
+        assert_eq!(status("vm1").dispatcher, Dispatcher::DropIn);
+        assert_eq!(fs::read_to_string(base.join("qemu")).unwrap(), "#!/bin/sh\nlogger theirs\n");
+        let drop = base.join("qemu.d").join(DROPIN_NAME);
+        assert!(Command::new(&drop).args(["vm1", "prepare", "begin", "-"]).status().unwrap().success());
+        assert_eq!(fs::read_to_string(&mark).unwrap().trim(), "vm1 prepare begin");
         let _ = fs::remove_dir_all(&base);
     }
 }

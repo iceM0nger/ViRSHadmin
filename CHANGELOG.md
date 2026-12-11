@@ -6,6 +6,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Before start script couldn't be saved when `/etc/libvirt/hooks/qemu` was your own hook script** (Save stayed greyed out). ViRSHadmin still leaves that script alone, and now adds `/etc/libvirt/hooks/qemu.d/virshadmin` next to it, which libvirt runs as well. Hooks that run `qemu.d/$1/$2/$3` are recognised as compatible too
+- Saving a script that calls `virsh` warns that a hook calling back into libvirt can hang it
+
 ## [0.1.27] - 2026-12-11
 
 ### Added

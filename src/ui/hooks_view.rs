@@ -72,10 +72,20 @@ impl HooksView {
         let folder = hooks::before_start_dir(&st.base, vm);
         let esc = |s: &str| glib::markup_escape_text(s).to_string();
         self.state.set_subtitle(&match st.dispatcher {
+            Dispatcher::DropIn if st.script.is_some() => format!(
+                "Active · {} · run by qemu.d/{} next to your own qemu hook (restart libvirt once if it's new)",
+                esc(&folder.join(hooks::SCRIPT).to_string_lossy()),
+                hooks::DROPIN_NAME
+            ),
+            Dispatcher::DropIn => format!("No script yet · saving puts it in {}", esc(&folder.to_string_lossy())),
             Dispatcher::Ours | Dispatcher::Compatible if st.script.is_some() => format!("Active · {}", esc(&folder.join(hooks::SCRIPT).to_string_lossy())),
             Dispatcher::Ours | Dispatcher::Compatible => format!("No script yet · saving puts it in {}", esc(&folder.to_string_lossy())),
             Dispatcher::Missing => "Not set up yet · saving also installs libvirt's qemu hook (one time); then restart libvirt once so it notices".to_string(),
-            Dispatcher::Foreign => format!("⚠ {} is a different hook script, so these scripts would never run. ViRSHadmin won't replace it", esc(&st.base.join("qemu").to_string_lossy())),
+            Dispatcher::Foreign => format!(
+                "{} is your own hook script; it stays as it is. Saving adds {} next to it (libvirt runs both), then restart libvirt once so it notices",
+                esc(&st.base.join("qemu").to_string_lossy()),
+                esc(&st.base.join("qemu.d").join(hooks::DROPIN_NAME).to_string_lossy())
+            ),
         });
         if st.unreadable {
             self.others.set_visible(true);
@@ -84,7 +94,7 @@ impl HooksView {
             self.others.set_visible(!st.others.is_empty());
             self.others.set_subtitle(&format!("{} · they run too, in name order", esc(&st.others.join(", "))));
         }
-        self.save.set_sensitive(st.dispatcher != Dispatcher::Foreign);
+        self.save.set_sensitive(true);
         self.remove.set_sensitive(st.script.is_some());
         self.view.buffer().set_text(&st.script.unwrap_or_else(|| hooks::template(vm)));
     }
@@ -97,10 +107,19 @@ impl HooksView {
                 let vm = app.vm.name();
                 let b = me.view.buffer();
                 let text = b.text(&b.start_iter(), &b.end_iter(), false).to_string();
-                let was_missing = hooks::status(&vm).dispatcher == Dispatcher::Missing;
+                let was_missing = matches!(hooks::status(&vm).dispatcher, Dispatcher::Missing | Dispatcher::Foreign);
+                let virsh = hooks::calls_virsh(&text);
                 me.run(&app, "Saving the script", move || hooks::save(&vm, &text), move |app| {
+                    let warn = if virsh {
+                        " ⚠ The script calls virsh: libvirt waits for the hook while it runs, so calling back into libvirt can hang it. \
+                          For the network, run virsh net-autostart default once instead."
+                    } else {
+                        ""
+                    };
                     if was_missing {
-                        app.note(&format!("Saved. libvirt only sees a new hook when it starts: sudo systemctl restart {} (running VMs keep running)", hooks::daemon()), 15);
+                        app.note(&format!("Saved. libvirt only sees a new hook when it starts: sudo systemctl restart {} (running VMs keep running).{warn}", hooks::daemon()), 20);
+                    } else if virsh {
+                        app.note(&format!("Before start script saved.{warn}"), 20);
                     } else {
                         app.toast("Before start script saved");
                     }

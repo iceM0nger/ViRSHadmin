@@ -70,7 +70,13 @@ sudo systemctl restart virtqemud
 ```
 
 (or `libvirtd` if you use the monolithic daemon). If you already use the common
-GPU-passthrough hook helper, ViRSHadmin uses it as it is; any other `qemu` hook is left alone.
+GPU-passthrough hook helper, ViRSHadmin uses it as it is. Any other `qemu` hook is left alone:
+ViRSHadmin adds `/etc/libvirt/hooks/qemu.d/virshadmin` next to it instead (libvirt 6.5 and newer
+runs every executable file in `qemu.d/` too), so both run. Restart libvirt once after that first save.
+
+Don't call `virsh` from a hook: libvirt waits for the hook to finish, so calling back into it can
+hang it. ViRSHadmin warns when a script does. To have the `default` network up, run
+`sudo virsh net-autostart default` once instead.
 
 ## Disks view
 
