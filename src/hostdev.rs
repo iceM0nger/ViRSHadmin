@@ -668,8 +668,206 @@ pub fn maker_name(code: &str) -> &str {
     }
 }
 
+// ------------------------------------------------------------- memory sticks
+
+/// One installed memory module (DIMM), from the firmware's SMBIOS table as
+/// systemd-udev keeps it readable for everyone in /run/udev/data/+dmi:id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MemModule {
+    pub slot: String,
+    /// "P0 CHANNEL A"
+    pub bank: String,
+    pub size: u64,
+    /// DDR4, DDR5…
+    pub kind: String,
+    /// rated and running speed in MT/s
+    pub speed: u32,
+    pub configured: u32,
+    pub maker: String,
+    pub part: String,
+    pub rank: u32,
+}
+
+/// Installed modules (empty slots left out); read once.
+pub fn memory_modules() -> &'static [MemModule] {
+    static MODS: OnceLock<Vec<MemModule>> = OnceLock::new();
+    MODS.get_or_init(|| fs::read_to_string("/run/udev/data/+dmi:id").map(|t| parse_mem_modules(&t)).unwrap_or_default())
+}
+
+pub fn parse_mem_modules(t: &str) -> Vec<MemModule> {
+    let mut by: std::collections::BTreeMap<u32, HashMap<String, String>> = Default::default();
+    for l in t.lines() {
+        let Some(rest) = l.strip_prefix("E:MEMORY_DEVICE_") else { continue };
+        let Some((k, v)) = rest.split_once('=') else { continue };
+        let Some((n, field)) = k.split_once('_') else { continue };
+        let Ok(n) = n.parse::<u32>() else { continue };
+        by.entry(n).or_default().insert(field.to_string(), v.trim().to_string());
+    }
+    let known = |v: Option<&String>| v.filter(|v| !matches!(v.as_str(), "" | "Unknown" | "Not Specified" | "NO DIMM")).cloned();
+    by.into_values()
+        .filter(|f| f.get("PRESENT").map(String::as_str) != Some("0") && f.get("SIZE").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) > 0)
+        .map(|f| {
+            let num = |k: &str| f.get(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let part = known(f.get("PART_NUMBER")).unwrap_or_default();
+            let maker = known(f.get("MANUFACTURER"))
+                .or_else(|| f.get("MODULE_MANUFACTURER_ID").and_then(|id| jedec_maker(id)).map(str::to_string))
+                .or_else(|| maker_from_part(&part).map(str::to_string))
+                .unwrap_or_default();
+            MemModule {
+                slot: f.get("LOCATOR").cloned().unwrap_or_default(),
+                bank: f.get("BANK_LOCATOR").cloned().unwrap_or_default(),
+                size: f.get("SIZE").and_then(|s| s.parse().ok()).unwrap_or(0),
+                kind: known(f.get("TYPE")).unwrap_or_default(),
+                speed: num("SPEED_MTS"),
+                configured: num("CONFIGURED_SPEED_MTS"),
+                maker,
+                part,
+                rank: num("RANK"),
+            }
+        })
+        .collect()
+}
+
+/// JEDEC JEP106 maker codes as SMBIOS reports them ("Bank 5, Hex 0xCD").
+fn jedec_maker(id: &str) -> Option<&'static str> {
+    let bank: u32 = id.split(',').next()?.trim().strip_prefix("Bank ")?.parse().ok()?;
+    let hex = id.rsplit("0x").next()?.trim().to_uppercase();
+    Some(match (bank, hex.as_str()) {
+        (1, "CE") => "Samsung",
+        (1, "AD") => "SK hynix",
+        (1, "2C") => "Micron",
+        (2, "98") => "Kingston",
+        (3, "9E") => "Corsair",
+        (5, "CD") => "G.Skill",
+        (5, "CB") => "ADATA",
+        (5, "EF") => "TeamGroup",
+        (6, "9B") => "Crucial",
+        (7, "02") => "Patriot",
+        (2, "FE") => "Elpida",
+        (6, "02") => "Apacer",
+        (5, "1C") => "PNY",
+        _ => return None,
+    })
+}
+
+fn maker_from_part(p: &str) -> Option<&'static str> {
+    let p = p.to_uppercase();
+    Some(match () {
+        _ if p.starts_with("F4-") || p.starts_with("F5-") || p.starts_with("F3-") => "G.Skill",
+        _ if p.starts_with("CM") => "Corsair",
+        _ if p.starts_with("KF") || p.starts_with("KVR") || p.starts_with("KHX") => "Kingston",
+        _ if p.starts_with("CT") || p.starts_with("BL") => "Crucial",
+        _ if p.starts_with("M3") || p.starts_with("M4") => "Samsung",
+        _ if p.starts_with("HMA") || p.starts_with("HMC") => "SK hynix",
+        _ => return None,
+    })
+}
+
+/// What a G.Skill part number says: F5-6000J2836G32G -> (6000, "28-36-36", 32 GB).
+pub fn gskill_part(p: &str) -> Option<(u32, String, u32)> {
+    let rest = p.strip_prefix("F5-").or_else(|| p.strip_prefix("F4-")).or_else(|| p.strip_prefix("F3-"))?;
+    let speed_len = rest.find(|c: char| !c.is_ascii_digit())?;
+    let speed: u32 = rest[..speed_len].parse().ok()?;
+    let rest = &rest[speed_len + 1..]; // the letter before the timings
+    let t_len = rest.find(|c: char| !c.is_ascii_digit())?;
+    let t = &rest[..t_len];
+    let timings = match t.len() {
+        4 => format!("{}-{}-{}", &t[..2], &t[2..], &t[2..]),
+        6 => format!("{}-{}-{}", &t[..2], &t[2..4], &t[4..]),
+        _ => t.to_string(),
+    };
+    let rest = &rest[t_len + 1..]; // kit/ranks letter
+    let g = rest.find('G')?;
+    let size: u32 = rest[..g].parse().ok()?;
+    Some((speed, timings, size))
+}
+
+/// (headline, details) for the Memory card: "2 × 32 GB DDR5-6000 · G.Skill".
+pub fn memory_summary(mods: &[MemModule], slots: usize) -> Option<(String, String)> {
+    let first = mods.first()?;
+    let same = mods.iter().all(|m| m.size == first.size && m.part == first.part);
+    let gb = |b: u64| b / (1 << 30);
+    let kind = if first.speed > 0 { format!("{}-{}", first.kind, first.speed) } else { first.kind.clone() };
+    let sizes = if same {
+        format!("{} × {} GB", mods.len(), gb(first.size))
+    } else {
+        mods.iter().map(|m| format!("{} GB", gb(m.size))).collect::<Vec<_>>().join(" + ")
+    };
+    let mut head = format!("{sizes} {kind}");
+    if !first.maker.is_empty() {
+        head.push_str(&format!(" · {}", first.maker));
+    }
+    let mut d: Vec<String> = Vec::new();
+    if !first.part.is_empty() {
+        let mut p = format!("<b>{}</b>", first.part);
+        if let Some((sp, t, size)) = gskill_part(&first.part) {
+            p.push_str(&format!(" ({}-{sp} CL{t}, {size} GB a stick)", first.kind));
+        }
+        if !same {
+            p.push_str(" and others");
+        }
+        d.push(p);
+    }
+    // the slowest stick sets the pace for all of them
+    let run = mods.iter().map(|m| if m.configured > 0 { m.configured } else { m.speed }).filter(|s| *s > 0).min().unwrap_or(0);
+    if run > 0 {
+        let mut s = format!("running at <b>{run} MT/s</b> ({} MHz clock)", run / 2);
+        if first.speed > run {
+            s.push_str(&format!(", rated {} — turn on EXPO/XMP in the BIOS for full speed", first.speed));
+        }
+        d.push(s);
+    }
+    let channels: std::collections::BTreeSet<String> = mods.iter().filter_map(|m| m.bank.rsplit(' ').next().map(str::to_string)).collect();
+    if channels.len() >= 2 {
+        d.push(format!("{} channel ({})", if channels.len() == 2 { "dual" } else { "multi" }, channels.into_iter().collect::<Vec<_>>().join(", ")));
+    } else if mods.len() >= 2 {
+        d.push("single channel".into());
+    }
+    if first.rank == 2 {
+        d.push("dual rank".into());
+    }
+    let used: Vec<&str> = mods.iter().map(|m| m.slot.as_str()).collect();
+    if slots > 0 {
+        d.push(format!("{} of {slots} slots: {}", mods.len(), used.join(", ")));
+    }
+    Some((head, d.join(" · ")))
+}
+
+/// Slots on the board (MEMORY_ARRAY_NUM_DEVICES); read once.
+pub fn memory_slots() -> usize {
+    static SLOTS: OnceLock<usize> = OnceLock::new();
+    *SLOTS.get_or_init(|| {
+        fs::read_to_string("/run/udev/data/+dmi:id")
+            .ok()
+            .and_then(|t| t.lines().find_map(|l| l.strip_prefix("E:MEMORY_ARRAY_NUM_DEVICES=").and_then(|v| v.trim().parse().ok())))
+            .unwrap_or(0)
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn memory_sticks() {
+        let t = "E:MEMORY_DEVICE_0_PRESENT=0\nE:MEMORY_DEVICE_0_LOCATOR=DIMMA1\n\
+E:MEMORY_DEVICE_1_SIZE=34359738368\nE:MEMORY_DEVICE_1_LOCATOR=DIMMA2\nE:MEMORY_DEVICE_1_BANK_LOCATOR=P0 CHANNEL A\nE:MEMORY_DEVICE_1_TYPE=DDR5\n\
+E:MEMORY_DEVICE_1_SPEED_MTS=6000\nE:MEMORY_DEVICE_1_CONFIGURED_SPEED_MTS=6000\nE:MEMORY_DEVICE_1_MANUFACTURER=Unknown\nE:MEMORY_DEVICE_1_PART_NUMBER=F5-6000J2836G32G\n\
+E:MEMORY_DEVICE_1_RANK=2\nE:MEMORY_DEVICE_1_MODULE_MANUFACTURER_ID=Bank 5, Hex 0xCD\n\
+E:MEMORY_DEVICE_3_SIZE=34359738368\nE:MEMORY_DEVICE_3_LOCATOR=DIMMB2\nE:MEMORY_DEVICE_3_BANK_LOCATOR=P0 CHANNEL B\nE:MEMORY_DEVICE_3_TYPE=DDR5\n\
+E:MEMORY_DEVICE_3_SPEED_MTS=6000\nE:MEMORY_DEVICE_3_CONFIGURED_SPEED_MTS=4800\nE:MEMORY_DEVICE_3_PART_NUMBER=F5-6000J2836G32G\nE:MEMORY_DEVICE_3_RANK=2\n\
+E:MEMORY_DEVICE_3_MODULE_MANUFACTURER_ID=Bank 5, Hex 0xCD\n";
+        let m = parse_mem_modules(t);
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].maker.as_str(), m[0].slot.as_str(), m[0].speed), ("G.Skill", "DIMMA2", 6000));
+        assert_eq!(gskill_part("F5-6000J2836G32G"), Some((6000, "28-36-36".into(), 32)));
+        let (head, d) = memory_summary(&m, 4).unwrap();
+        assert_eq!(head, "2 × 32 GB DDR5-6000 · G.Skill");
+        assert!(d.contains("CL28-36-36") && d.contains("dual channel (A, B)") && d.contains("2 of 4 slots"), "{d}");
+        // one stick runs slower: that's the speed of all, with a hint
+        assert!(d.contains("4800 MT/s") && d.contains("2400 MHz") && d.contains("rated 6000"), "{d}");
+        let fast = memory_summary(&m[..1], 4).unwrap().1;
+        assert!(fast.contains("6000 MT/s</b> (3000 MHz clock)") && !fast.contains("rated"), "{fast}");
+    }
+
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {

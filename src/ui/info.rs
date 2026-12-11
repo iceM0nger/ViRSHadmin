@@ -148,6 +148,10 @@ impl Live {
                 if h.swap_total > 0 { format!(" · swap {}", hostinfo::bytes(h.swap_used)) } else { String::new() }
             ),
         );
+        // the sticks: 2 × 32 GB DDR5-6000 · G.Skill, part, speed, channels
+        if let Some((head, more)) = crate::hostdev::memory_summary(crate::hostdev::memory_modules(), crate::hostdev::memory_slots()) {
+            self.mem.set_stats(&format!("<b>{}</b> · {more}", glib::markup_escape_text(&head)));
+        }
         let mut mem = vec![("RAM", &h.mem, graph::CYAN, true)];
         if h.swap_total > 0 {
             mem.push(("Swap", &h.swap, graph::AMBER, false));

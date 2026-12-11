@@ -14,6 +14,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
   - the card's details underneath: driver, PCI address, link, screens it drives
 - **Open the Network card:** a big Receive / Send graph for every interface that's up, with its addresses, link speed, MAC, MTU, bridge and totals; the internet-facing one first
 - **Open the Disks card:** like Windows, every disk gets an **active time** graph (with average response time) and a **read / write** graph, plus its type (NVMe SSD, SSD, HDD, USB, CD/DVD), size, where it's mounted and totals since boot
+- **Memory card shows your sticks:** count × size and type (e.g. 2 × 32 GB DDR5-6000), the maker (G.Skill, Corsair, Kingston…), the part number with what it means for G.Skill (speed, CL timings, size a stick), the speed they're running at in MT/s and MHz, single/dual channel, rank and which slots are used. If they run slower than rated, it says to turn on EXPO/XMP. Read without root, from what systemd-udev keeps of the firmware's SMBIOS table
 - A small 👆 that taps on the cards you can click to open (Cores, every GPU, Network and Disks): it presses, and circles ripple out from the fingertip (tap… tap… tap…). The cursor turns into a pointing hand over them
 
 ### Changed
