@@ -6,6 +6,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Proxmox server page** like the Info tab: version, CPU, boot mode, kernel, uptime and updates waiting; live graphs of CPU with I/O wait, memory and swap, network, disk I/O, temperatures (CPU, NVMe, chipset, RAM) and CPU power; the busiest guests; storage with fill bars; disks with SMART health, SSD life left and live read / write; network bridges and ports with live traffic. Live numbers are read every 2 s only while the page is open, the rest every 5 minutes
+
 ### Fixed
 
 - **SSH connections failed with keys that have a passphrase** when ViRSHadmin was started from the menu, autostart or the tray, because it didn't know where your SSH agent was. It now finds the agent itself (systemd's ssh-agent, GNOME / KDE keyrings) and sets a passphrase window (ksshaskpass) for libvirt's ssh

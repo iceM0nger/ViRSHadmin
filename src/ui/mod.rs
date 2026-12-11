@@ -8,6 +8,7 @@ pub mod hooks_view;
 pub mod icons;
 pub mod info;
 pub mod nic_row;
+pub mod pve_host;
 pub mod pve_page;
 pub mod settings;
 pub mod stats;
@@ -70,6 +71,7 @@ pub struct App {
     pub pve: RefCell<Option<Arc<crate::pve::Pve>>>,
     pub pve_guests: RefCell<Vec<crate::pve::Guest>>,
     pub pve_page: pve_page::PvePage,
+    pub pve_host: pve_host::PveHost,
     pub host: RefCell<Option<HostInfo>>,
     pub config: RefCell<Config>,
     pub conn_model: gtk::StringList,
@@ -387,8 +389,7 @@ impl App {
             let r = gio::spawn_blocking(move || {
                 let (p, version) = crate::pve::Pve::open(&uri)?;
                 let c = p.cluster()?;
-                let cpu = c.nodes.first().and_then(|n| p.node_status(&n.name).ok()).and_then(|v| v["cpuinfo"]["model"].as_str().map(str::to_string)).unwrap_or_default();
-                Ok::<_, anyhow::Error>((p, version, c, cpu))
+                Ok::<_, anyhow::Error>((p, version, (), c))
             })
             .await
             .unwrap_or_else(|_| Err(anyhow!("worker thread panicked")));
@@ -396,10 +397,12 @@ impl App {
                 return;
             }
             match r {
-                Ok((p, version, c, cpu)) => {
+                Ok((p, version, _cpu, c)) => {
                     *app.pve.borrow_mut() = Some(Arc::new(p));
-                    app.show_pve_host(&version, &cpu, &c);
+                    app.pve_host.reset(&version);
+                    app.host_stack.set_visible_child_name("pve");
                     app.apply_pve(c);
+                    app.load_pve_details();
                 }
                 Err(err) => {
                     app.host_page.set_icon_name(Some("network-error-symbolic"));
@@ -410,36 +413,29 @@ impl App {
         });
     }
 
-    fn show_pve_host(&self, version: &str, cpu: &str, c: &crate::pve::Cluster) {
-        let b = crate::hostinfo::bytes;
-        self.host_stack.set_visible_child_name("status");
-        self.host_page.set_icon_name(Some("network-server-symbolic"));
-        self.host_page.set_title("Proxmox VE");
-        let (vms, cts) = (c.guests.iter().filter(|g| g.kind == crate::pve::Kind::Vm).count(), c.guests.iter().filter(|g| g.kind == crate::pve::Kind::Ct).count());
-        let running = c.guests.iter().filter(|g| g.state == VmState::Running).count();
-        self.host_page.set_description(Some(&format!("{vms} VMs and {cts} containers, {running} running. Pick one on the left.")));
-        let mut m = format!("<tt>{}</tt>", glib::markup_escape_text(version));
-        for n in &c.nodes {
-            m += &format!(
-                "\n\n<big><b>{}</b></big> · {}\n{}{} threads · {:.0}% CPU · {} of {} RAM · up {}",
-                glib::markup_escape_text(&n.name),
-                if n.online { "online" } else { "offline" },
-                if cpu.is_empty() { String::new() } else { format!("{} · ", glib::markup_escape_text(cpu)) },
-                n.cpus,
-                n.cpu * 100.0,
-                b(n.mem),
-                b(n.maxmem),
-                crate::pve::uptime(n.uptime)
-            );
+    /// Disks, storage, network setup: on connect, then every 5 minutes while shown.
+    fn load_pve_details(self: &Rc<Self>) {
+        let h = &self.pve_host;
+        if h.details_busy.get() || h.details_at.get().is_some_and(|t| t.elapsed() < Duration::from_secs(300)) {
+            return;
         }
-        if !c.storage.is_empty() {
-            m += "\n\n<b>Storage</b>";
-            for s in &c.storage {
-                m += &format!("\n{} · {} of {}{}", glib::markup_escape_text(&s.name), b(s.used), b(s.size), if s.ok { "" } else { " · unavailable" });
+        let Some(p) = self.pve.borrow().clone() else { return };
+        let node = self.pve_guests.borrow().first().map(|g| g.node.clone());
+        h.details_busy.set(true);
+        pve_page::run(self, p, move |p| {
+            let node = match node {
+                Some(n) => n,
+                None => p.cluster()?.nodes.first().map(|n| n.name.clone()).ok_or_else(|| anyhow!("no node"))?,
+            };
+            p.node_details(&node)
+        }, |app, r| {
+            app.pve_host.details_busy.set(false);
+            app.pve_host.details_at.set(Some(Instant::now()));
+            match r {
+                Ok(d) => app.pve_host.set_details(d),
+                Err(e) => app.error("Reading the Proxmox server", &e),
             }
-        }
-        self.host_details.set_markup(&m);
-        self.host_details.set_visible(true);
+        });
     }
 
     /// Proxmox guests into the sidebar (VMID as the key, name shown).
@@ -461,6 +457,7 @@ impl App {
             })
             .collect();
         *self.pve_guests.borrow_mut() = c.guests.clone();
+        self.pve_host.set_cluster(&c);
         self.pve_page.push(self, &c.guests);
         self.apply_list(vms);
     }
@@ -492,10 +489,20 @@ impl App {
         }
         if let Some(p) = self.pve.borrow().clone() {
             self.refreshing.set(true);
-            return pve_page::run(self, p, |p| p.cluster(), |app, r| {
+            // the server's own counters only while its page is on show
+            let host = self.content_stack.visible_child_name().as_deref() == Some("host");
+            if host {
+                self.load_pve_details();
+            }
+            return pve_page::run(self, p, move |p| Ok((p.cluster()?, if host { p.node_live().ok() } else { None })), |app, r| {
                 app.refreshing.set(false);
                 match r {
-                    Ok(c) => app.apply_pve(c),
+                    Ok((c, live)) => {
+                        app.apply_pve(c);
+                        if let Some(l) = live {
+                            app.pve_host.push_live(l);
+                        }
+                    }
                     Err(err) => app.error("Refreshing Proxmox failed", &err),
                 }
             });
@@ -744,6 +751,8 @@ pub fn build(application: &adw::Application) {
     let host_stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
     host_stack.add_named(&host_page, Some("status"));
     host_stack.add_named(&host_info.root, Some("info"));
+    let pve_host = pve_host::PveHost::new();
+    host_stack.add_named(&pve_host.root, Some("pve"));
     let host_tv = adw::ToolbarView::new();
     host_tv.add_top_bar(&adw::HeaderBar::builder().title_widget(&adw::WindowTitle::new("Host", "")).build());
     host_tv.set_content(Some(&host_stack));
@@ -785,6 +794,7 @@ pub fn build(application: &adw::Application) {
         pve: RefCell::new(None),
         pve_guests: RefCell::new(Vec::new()),
         pve_page,
+        pve_host,
         host: RefCell::new(None),
         config: RefCell::new(config),
         conn_model,

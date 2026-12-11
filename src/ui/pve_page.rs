@@ -74,8 +74,12 @@ impl PvePage {
             g.set_chart_height(120);
             content.append(&g.root);
         }
-        let clamp = adw::Clamp::builder().maximum_size(900).child(&content).build();
-        root.set_content(Some(&gtk::ScrolledWindow::builder().child(&clamp).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build()));
+        let page = adw::PreferencesPage::new();
+        let g = adw::PreferencesGroup::new();
+        g.add(&content);
+        page.add(&g);
+        super::info::widen(page.upcast_ref(), 900);
+        root.set_content(Some(&page));
         PvePage { root, title, heading, sub, buttons, rows, cpu, mem, net, hist: RefCell::default(), current: RefCell::default(), shown: RefCell::default() }
     }
 
