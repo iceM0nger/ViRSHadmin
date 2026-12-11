@@ -9,6 +9,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 ### Added
 
 - **Proxmox VE support** (first part): add a Proxmox server as a connection (Add connection → Proxmox VE server, or `pve://host`), over SSH with your key. The sidebar lists every VM and LXC container with live state, cores, memory and CPU %; the host page shows the version, nodes and storage; each guest has a page with its details and live CPU, memory and network graphs, and **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop** (asking first, except Start / Resume) as Proxmox tasks
+- **Proxmox consoles:** **Console** on a running VM opens its screen in remote-viewer: SPICE through Proxmox's spiceproxy for `qxl` displays, otherwise VNC tunnelled over SSH (`qm vncproxy` with a one-time ticket). **Shell** on a running container opens `pct enter` in your terminal app. Console passwords are written to a file only you can read, which remote-viewer deletes once it's open
 
 ### Fixed
 

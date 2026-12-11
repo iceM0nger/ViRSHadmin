@@ -232,13 +232,16 @@ impl Pve {
 
     /// Run a command on the server (no shell metacharacters from outside:
     /// every caller builds `cmd` from checked values only).
+    /// ssh with our options, up to the target; the remote command comes next.
+    fn ssh(&self) -> Command {
+        let mut c = Command::new("ssh");
+        c.args(ssh_opts()).arg("--").arg(&self.target);
+        c
+    }
+
     fn sh(&self, cmd: &str) -> Result<String> {
-        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
-        let out = Command::new("ssh")
-            .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10"])
-            .args(["-o", "ControlMaster=auto", "-o", &format!("ControlPath={runtime}/virshadmin-ssh-%C"), "-o", "ControlPersist=60"])
-            .arg("--")
-            .arg(&self.target)
+        let out = self
+            .ssh()
             .arg(format!("export LC_ALL=C; {cmd}"))
             .stdin(Stdio::null())
             .output()
@@ -277,6 +280,192 @@ impl Pve {
         let out = self.sh(&format!("pvesh create /nodes/{}/{}/{}/status/{} --output-format json", g.node, g.kind.api(), g.vmid, p.api()))?;
         Ok(out.trim().trim_matches('"').to_string())
     }
+}
+
+fn runtime_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(Into::into).unwrap_or_else(std::env::temp_dir)
+}
+
+fn ssh_opts() -> Vec<String> {
+    let cp = format!("ControlPath={}/virshadmin-ssh-%C", runtime_dir().display());
+    ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=10", "-o", "ControlMaster=auto", "-o", &cp, "-o", "ControlPersist=60"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+/// How a guest's console opens.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Console {
+    /// a .vv file for remote-viewer (SPICE through Proxmox's spiceproxy, or VNC through our tunnel)
+    Viewer(std::path::PathBuf),
+    /// a terminal window running this (containers)
+    Terminal(Vec<String>),
+}
+
+impl Pve {
+    /// Where SSH really goes (an alias resolved), for the SPICE proxy.
+    fn address(&self) -> String {
+        Command::new("ssh")
+            .args(["-G", "--", &self.target])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().find_map(|l| l.strip_prefix("hostname ").map(str::to_string)))
+            .unwrap_or_else(|| self.target.rsplit('@').next().unwrap_or(&self.target).to_string())
+    }
+
+    /// The VM's display setting (vga: qxl means SPICE).
+    fn vga(&self, g: &Guest) -> Result<String> {
+        let out = self.sh(&format!("pvesh get /nodes/{}/qemu/{}/config --output-format json", g.node, g.vmid))?;
+        let v: Value = serde_json::from_str(&out).context("Proxmox sent something that isn't JSON")?;
+        Ok(v["vga"].as_str().unwrap_or("").to_string())
+    }
+
+    /// Get the console ready: a .vv file for VMs (SPICE when the VM has a
+    /// SPICE display, else VNC tunnelled over SSH), a shell for containers.
+    pub fn console(&self, g: &Guest) -> Result<Console> {
+        check_node(&g.node)?;
+        if g.state != VmState::Running && g.state != VmState::Paused {
+            bail!("start it first: a console needs it running");
+        }
+        if g.kind == Kind::Ct {
+            let mut cmd = vec!["ssh".to_string(), "-t".into()];
+            cmd.extend(ssh_opts());
+            cmd.extend(["--".into(), self.target.clone(), format!("pct enter {}", g.vmid)]);
+            return Ok(Console::Terminal(cmd));
+        }
+        let vga = self.vga(g)?;
+        let vv = if is_spice(&vga) {
+            let addr = self.address();
+            check_proxy(&addr)?;
+            let out = self.sh(&format!("pvesh create /nodes/{}/qemu/{}/spiceproxy --proxy {addr} --output-format json", g.node, g.vmid))?;
+            spice_vv(&out)?
+        } else {
+            let (port, password) = self.vnc_tunnel(g)?;
+            format!("[virt-viewer]\ntype=vnc\nhost=127.0.0.1\nport={port}\npassword={password}\ntitle={} (VM {})\ndelete-this-file=1\n", vv_safe(&g.name), g.vmid)
+        };
+        Ok(Console::Viewer(write_private(&format!("virshadmin-console-{}.vv", g.vmid), &vv)?))
+    }
+
+    /// A local port that, once connected, runs `qm vncproxy` over SSH with a
+    /// one-time ticket (the VNC password; Proxmox expires it after 30 s).
+    fn vnc_tunnel(&self, g: &Guest) -> Result<(u16, String)> {
+        use std::io::Read;
+        use std::net::TcpListener;
+        let mut raw = [0u8; 8];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut raw)?;
+        const ABC: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let ticket: String = raw.iter().map(|b| ABC[*b as usize % ABC.len()] as char).collect();
+        let listener = TcpListener::bind("127.0.0.1:0").context("opening a local port")?;
+        let port = listener.local_addr()?.port();
+        let mut ssh = self.ssh();
+        ssh.arg(format!("export LC_ALL=C LC_PVE_TICKET={ticket}; exec qm vncproxy {}", g.vmid));
+        std::thread::spawn(move || {
+            // one viewer, within a minute
+            let _ = listener.set_nonblocking(true);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            let sock = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(100)),
+                    Err(_) => return,
+                }
+            };
+            let _ = sock.set_nonblocking(false);
+            let Ok(mut child) = ssh.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return };
+            let (Some(mut to_vm), Some(mut from_vm)) = (child.stdin.take(), child.stdout.take()) else { return };
+            let (Ok(mut rd), mut wr) = (sock.try_clone(), sock) else { return };
+            let up = std::thread::spawn(move || {
+                let _ = std::io::copy(&mut rd, &mut to_vm);
+            });
+            let _ = std::io::copy(&mut from_vm, &mut wr);
+            let _ = wr.shutdown(std::net::Shutdown::Both);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = up.join();
+        });
+        Ok((port, ticket))
+    }
+}
+
+pub fn is_spice(vga: &str) -> bool {
+    let t = vga.split(',').next().unwrap_or("").trim();
+    t.starts_with("qxl")
+}
+
+fn check_proxy(a: &str) -> Result<()> {
+    if a.is_empty() || a.starts_with('-') || !a.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) {
+        bail!("odd server address {a:?}");
+    }
+    Ok(())
+}
+
+/// No new lines in a .vv value.
+fn vv_safe(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// pvesh spiceproxy JSON -> a remote-viewer .vv file.
+pub fn spice_vv(json: &str) -> Result<String> {
+    let v: Value = serde_json::from_str(json).context("Proxmox sent something that isn't JSON")?;
+    let o = v.as_object().ok_or_else(|| anyhow!("no SPICE settings from Proxmox"))?;
+    if !o.contains_key("password") {
+        bail!("no SPICE ticket from Proxmox");
+    }
+    let mut s = String::from("[virt-viewer]\n");
+    for (k, val) in o {
+        let val = match val {
+            Value::String(x) => x.replace('\n', "\\n"),
+            Value::Null => continue,
+            x => x.to_string(),
+        };
+        s.push_str(&format!("{k}={}\n", vv_safe(&val)));
+    }
+    Ok(s)
+}
+
+/// A file only you can read (the console password is in it).
+fn write_private(name: &str, content: &str) -> Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = runtime_dir().join(name);
+    let _ = std::fs::remove_file(&p);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p).with_context(|| format!("writing {}", p.display()))?;
+    f.write_all(content.as_bytes())?;
+    Ok(p)
+}
+
+/// Open `cmd` in a terminal window: $TERMINAL, then the usual ones.
+pub fn open_terminal(cmd: &[String], title: &str) -> Result<()> {
+    let have = |t: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(t).is_file()));
+    let env_term = std::env::var("TERMINAL").ok().filter(|t| !t.is_empty() && have(t));
+    let candidates = ["konsole", "kgx", "ptyxis", "gnome-terminal", "xfce4-terminal", "alacritty", "kitty", "foot", "wezterm", "xterm"];
+    let term = env_term.or_else(|| candidates.iter().find(|t| have(t)).map(|t| t.to_string())).ok_or_else(|| anyhow!("no terminal app found: install one, e.g. pala -S konsole, or set $TERMINAL"))?;
+    let mut c = Command::new(&term);
+    match term.as_str() {
+        "konsole" => c.args(["-p", &format!("tabtitle={title}"), "-e"]),
+        "kgx" | "ptyxis" | "gnome-terminal" => c.arg("--"),
+        "xfce4-terminal" => c.args(["-T", title, "-x"]),
+        "alacritty" => c.args(["-T", title, "-e"]),
+        "kitty" => c.args(["--title", title]),
+        "foot" => c.args(["-T", title]),
+        "wezterm" => c.args(["start", "--"]),
+        _ => c.args(["-T", title, "-e"]),
+    };
+    c.args(cmd).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().with_context(|| format!("starting {term}"))?;
+    Ok(())
+}
+
+/// Open a .vv file in remote-viewer (from virt-viewer).
+pub fn open_viewer(vv: &std::path::Path) -> Result<()> {
+    Command::new("remote-viewer")
+        .arg(vv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { anyhow!("remote-viewer isn't installed (pala -S virt-viewer)") } else { anyhow!("starting remote-viewer: {e}") })?;
+    Ok(())
 }
 
 fn check_node(n: &str) -> Result<()> {
@@ -333,6 +522,16 @@ mod tests {
         assert!(!Power::Reset.allowed(Kind::Ct) && Power::Reset.allowed(Kind::Vm));
         assert!(check_node("pve").is_ok() && check_node("a;b").is_err());
         assert_eq!((uptime(1319750), uptime(7500), uptime(90)), ("15d 6h".into(), "2h 5m".into(), "1m".into()));
+    }
+
+    #[test]
+    fn consoles() {
+        assert!(is_spice("qxl") && is_spice("qxl2,memory=32") && !is_spice("virtio") && !is_spice(""));
+        let vv = spice_vv(r#"{"type":"spice","host":"pvespiceproxy:abc","password":"t1","proxy":"http://10.0.0.2:3128","tls-port":61000,"ca":"-----BEGIN-----\nX\n-----END-----\n","delete-this-file":1}"#).unwrap();
+        assert!(vv.starts_with("[virt-viewer]\n") && vv.contains("password=t1\n") && vv.contains("tls-port=61000\n") && vv.contains("ca=-----BEGIN-----\\nX"), "{vv}");
+        assert!(vv.lines().count() == 8, "{vv}");
+        assert!(spice_vv("{}").is_err());
+        assert!(check_proxy("10.10.1.2").is_ok() && check_proxy("a;b").is_err());
     }
 
     /// Reads a real server (no changes): VIRSHADMIN_PVE_TEST=pve://host cargo test pve_live -- --ignored --nocapture

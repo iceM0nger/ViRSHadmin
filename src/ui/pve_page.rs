@@ -187,6 +187,17 @@ impl PvePage {
             VmState::Off => &[Power::Start],
             _ => &[Power::Start, Power::Stop],
         };
+        if matches!(g.state, VmState::Running | VmState::Paused) {
+            let (label, tip) = match g.kind {
+                Kind::Vm => ("Console", "Open its screen in remote-viewer (SPICE on qxl displays, else VNC through SSH)"),
+                Kind::Ct => ("Shell", "A root shell inside the container (pct enter), in a terminal window"),
+            };
+            let btn = gtk::Button::builder().label(label).tooltip_text(tip).css_classes(["pill"]).build();
+            let (app, g) = (app.clone(), g.clone());
+            btn.connect_clicked(move |_| console(&app, &g));
+            self.buttons.append(&btn);
+            self.buttons.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        }
         for &p in acts {
             let btn = gtk::Button::builder().label(p.label()).css_classes(["pill"]).build();
             match p {
@@ -199,6 +210,25 @@ impl PvePage {
             self.buttons.append(&btn);
         }
     }
+}
+
+/// Open the guest's screen (VMs) or a shell in it (containers).
+fn console(app: &Rc<App>, g: &Guest) {
+    let Some(p) = app.pve.borrow().clone() else { return };
+    let name = if g.name.is_empty() { format!("{} {}", g.kind.short(), g.vmid) } else { g.name.clone() };
+    let title = format!("{name} ({} {})", g.kind.short(), g.vmid);
+    let g = g.clone();
+    app.toast(&format!("Opening {name}…"));
+    run(app, p, move |p| {
+        match p.console(&g)? {
+            pve::Console::Viewer(vv) => pve::open_viewer(&vv),
+            pve::Console::Terminal(cmd) => pve::open_terminal(&cmd, &title),
+        }
+    }, move |app, r| {
+        if let Err(e) = r {
+            app.error(&format!("Console for {name}"), &e);
+        }
+    });
 }
 
 /// Ask first (except for Start / Resume), then send it to Proxmox.

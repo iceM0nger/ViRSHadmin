@@ -40,7 +40,7 @@ manage your VMs from a phone or another PC.
 - **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…); **network cards** you can open to change the adapter, MAC and a fixed IP; **shared folders** between host and guest (virtiofs)
 - **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Resize** (grows the disk with its last partition and file system), **Compact**, **Convert** (qcow2 ↔ raw), **Back up** (with progress), **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), an **Info** card with partitions and used / free space, and a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
 - **Snapshots**: take, revert, delete
-- **Proxmox VE servers** as a connection (`pve://host`, over SSH): every VM and LXC container in the sidebar with live state, CPU and memory; a page per guest with its details and live CPU, memory and network graphs; **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop**. See [Proxmox VE](#proxmox-ve)
+- **Proxmox VE servers** as a connection (`pve://host`, over SSH): every VM and LXC container in the sidebar with live state, CPU and memory; a page per guest with its details and live CPU, memory and network graphs; **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop**; a **Console** for VMs (SPICE or VNC) and a **Shell** for containers. See [Proxmox VE](#proxmox-ve)
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
 - Delete a VM, optionally with its disk images
 - Light / dark / follow-system theme, saved between runs
@@ -101,9 +101,18 @@ What you get:
   Start and Resume asks first. They're Proxmox tasks (`pvesh create …/status/<action>`), the same as
   the web UI's buttons, so they show up in its task log.
 
+- **Console** (running VMs): opens the VM's screen in `remote-viewer` (`pala -S virt-viewer`).
+  VMs with a SPICE display (`vga: qxl`) go through Proxmox's SPICE proxy on port 3128, with a
+  one-time ticket. All other VMs (virtio, std, vmware) get VNC tunnelled through your SSH login
+  (`qm vncproxy`) with a one-time password that Proxmox expires after 30 seconds. Nothing extra
+  needs opening on the server.
+- **Shell** (running containers): a root shell inside the container (`pct enter`) in a terminal
+  window: `$TERMINAL` if set, else Konsole, GNOME Console, Ptyxis, GNOME Terminal, Xfce Terminal,
+  Alacritty, kitty, foot, WezTerm or xterm.
+
 Under the hood it's `pvesh get … --output-format json` over one shared SSH connection. Proxmox
-connections work in the desktop window; the built-in web UI doesn't serve them yet. Consoles,
-hardware, snapshots and backups for Proxmox guests are coming.
+connections work in the desktop window; the built-in web UI doesn't serve them yet. Hardware,
+snapshots and backups for Proxmox guests are coming.
 
 ## Disks view
 
