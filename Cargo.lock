@@ -1355,6 +1355,7 @@ dependencies = [
  "gtk4",
  "ksni",
  "libadwaita",
+ "libc",
  "pangocairo",
  "serde",
  "serde_json",

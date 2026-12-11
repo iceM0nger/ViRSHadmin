@@ -86,14 +86,21 @@ pub fn disk_of<'a>(path: &str, mounts: &'a [(String, String)]) -> Option<&'a str
 }
 
 /// (mount point, disk) for every mount of a /dev device in mountinfo;
-/// partitions are mapped to their disk with `disks`.
+/// partitions are mapped to their disk with `disks`. Network drives are
+/// "net:<device number>" in `disks`.
 pub fn mount_table(mountinfo: &str, disks: &[String]) -> Vec<(String, String)> {
     mountinfo
         .lines()
         .filter_map(|l| {
             let (left, right) = l.split_once(" - ")?;
             let at = left.split_whitespace().nth(4)?.replace("\\040", " ");
-            let dev = right.split_whitespace().nth(1)?.strip_prefix("/dev/")?;
+            let mut r = right.split_whitespace();
+            let fstype = r.next()?;
+            if crate::netdisks::is_network(fstype) {
+                let key = format!("net:{}", left.split_whitespace().nth(2)?);
+                return disks.contains(&key).then_some((at, key));
+            }
+            let dev = r.next()?.strip_prefix("/dev/")?;
             // longest disk name that the device starts with (nvme0n1 before nvme0)
             let disk = disks.iter().filter(|d| dev.starts_with(d.as_str())).max_by_key(|d| d.len())?;
             Some((at, disk.clone()))
@@ -186,6 +193,10 @@ pub type Activity = HashMap<String, Vec<ProcIo>>;
 
 /// A disk name we accept from the app: sda, nvme0n1, mmcblk0, dm-0…
 pub fn valid_disk(n: &str) -> bool {
+    // a network drive: net:<major>:<minor>
+    if let Some(d) = n.strip_prefix("net:") {
+        return d.split_once(':').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.len() < 8 && b.len() < 8 && (a.to_string() + b).chars().all(|c| c.is_ascii_digit()));
+    }
     !n.is_empty() && n.len() <= 32 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -319,9 +330,12 @@ mod tests {
         assert_eq!(parse_fdinfo("pos:\t10\nflags:\t02100002\n"), Some((10, true)));
         let mi = "1 0 259:2 / / rw - btrfs /dev/nvme0n1p2 rw\n2 1 259:2 /@home /home rw - btrfs /dev/nvme0n1p2 rw\n\
                   3 1 8:17 / /home/me/mnt/big\\040disk rw - ext4 /dev/sdb1 rw\n4 1 0:5 / /proc rw - proc proc rw\n";
-        let disks = vec!["nvme0n1".to_string(), "sdb".to_string()];
-        let m = mount_table(mi, &disks);
-        assert_eq!(m.len(), 3);
+        let mi = format!("{mi}5 1 0:87 / /home/me/nas rw - nfs4 10.0.0.5:/tank rw,vers=4.2\n");
+        let disks = vec!["nvme0n1".to_string(), "sdb".to_string(), "net:0:87".to_string()];
+        let m = mount_table(&mi, &disks);
+        assert_eq!(m.len(), 4);
+        assert_eq!(disk_of("/home/me/nas/films/a.mkv", &m), Some("net:0:87"));
+        assert!(valid_disk("net:0:87") && !valid_disk("net:../x") && !valid_disk("net:0:") && !valid_disk("net:a:1"));
         assert_eq!(disk_of("/home/me/movie.mkv", &m), Some("nvme0n1"));
         assert_eq!(disk_of("/home/me/mnt/big disk/movie.mkv", &m), Some("sdb"));
         assert_eq!(disk_of("/home/me/mnt/big diskette/x", &m), Some("nvme0n1"));

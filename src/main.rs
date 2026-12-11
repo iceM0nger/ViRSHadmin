@@ -7,6 +7,7 @@ mod gpuengines;
 mod hooks;
 mod hostinfo;
 mod hoststats;
+mod netdisks;
 mod platform;
 mod vminfo;
 mod vmstats;

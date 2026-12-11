@@ -23,6 +23,13 @@ manage your VMs from a phone or another PC.
 ## Features
 - Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI
 - **Live graphs** of this PC on the Info tab: per-core load grouped by CCD (3D V-Cache marked) with temperatures and clocks, CPU, power (watts), memory, network, disks, temperatures, every GPU (NVIDIA via nvidia-smi: load, VRAM, watts, clocks, fan), every monitor (model, modes, refresh range, size), and every network interface with its addresses, the internet-facing one and your public IP marked
+- **Cards that open into big views**, Windows Task Manager style. Cards you can click show a small tapping 👆; the view grows over the right side, and ← or Esc goes back:
+  - **Cores**: a big graph for every core, numbered and grouped by CCD
+  - **GPU**: every engine (3D, Compute, Copy, Video Encode/Decode…), memory, power, temperature, clocks and fan
+  - **Network**: receive and send for every interface, with its addresses, link speed, MAC, MTU and totals
+  - **Disks**: active time (with response time) and read / write for every disk, its type (NVMe SSD, SSD, HDD, USB, CD/DVD), size and mounts, plus your **network drives** (NAS over NFS, SMB/CIFS, SSHFS…) with their speed, response time, server and free space
+- **What's using each disk right now**: in the Disks view, the programs reading and writing each disk or NAS share and the files they're moving, with speed and progress (43% of 600 MiB). **Show all programs** includes programs run by root, through a small read-only helper (see [Disks view](#disks-view))
+- **Memory card shows your RAM sticks**: count × size and type (2 × 32 GB DDR5-6000), maker, part number (G.Skill decoded to speed and CL timings), the speed they run at, channels, rank and slots used, with a hint when EXPO/XMP is off
 - **Info** tab with everything about the host: board, CPU and its core groups (3D V-Cache CCD on X3D), RAM modules, huge pages, IOMMU/vfio, UEFI/Secure Boot/TPM support, pools and networks, with Copy as text
 - **Overview** of each VM in plain words: CPU pinning with the CCD it lands on, memory backing, UEFI/Secure Boot/TPM, Hyper-V options, every disk with its size and cache mode, NICs, passed-through PCI/USB devices by name with the host driver they're on, and the rest of the devices, with Copy as text
 - **Stats** for each running VM: live per-vCPU load (and which CCD it runs on), CPU, memory inside the guest and on the host, disk and network rates
@@ -63,6 +70,26 @@ sudo systemctl restart virtqemud
 
 (or `libvirtd` if you use the monolithic daemon). If you already use the common
 GPU-passthrough hook helper, ViRSHadmin uses it as it is; any other `qemu` hook is left alone.
+
+## Disks view
+
+Click the **Disks** card on the Info tab. Every disk gets an **active time** and a **read / write**
+graph, and every network drive (NFS, SMB/CIFS, SSHFS, rclone…) gets a card with its speed, server,
+mount point and free space. NFS shares also show how long each request takes on the server.
+SMB speeds need `/proc/fs/cifs/Stats`; other network drives are listed without speeds. A NAS that
+stops answering is marked **not answering**, and the app keeps running while it waits.
+
+Under each graph, **Right now** lists the programs moving data on that disk and the files they're
+reading or writing, for example `python3 → reading ~/mnt/media/VideO/film.mkv 10.5 MB/s · 41%`.
+
+Without root you only see your own programs. **Show all programs** at the top asks for your
+password (pkexec) and starts `virshadmin --io-helper` as root. It only reads `/proc`, can't change
+anything, and stops when you close the Disks view. So the password window says why it asks,
+install its text once (`./setup.sh` offers it):
+
+```sh
+sudo ./install.sh --policy
+```
 
 ## Tray and starting with the desktop
 ViRSHadmin puts an icon in the system tray (KDE Plasma, and most other panels; on GNOME

@@ -169,6 +169,16 @@ impl Live {
         self.net.set(vec![("Down", &h.net_rx, graph::GREEN, true), ("Up", &h.net_tx, graph::AMBER, true)]);
         self.disk.set_value(&format!("R {}", rate(h.disk_r.last())), &format!("W {}", rate(h.disk_w.last())));
         self.disk.set(vec![("Read", &h.disk_r, graph::BLUE, true), ("Write", &h.disk_w, graph::PINK, true)]);
+        if !h.shares.is_empty() {
+            let (r, w) = h.shares.iter().fold((0.0, 0.0), |a, s| (a.0 + s.read.last(), a.1 + s.write.last()));
+            let n = h.shares.len();
+            let mut t = format!("+ {n} network drive{} · R {} · W {}", if n == 1 { "" } else { "s" }, rate(r), rate(w));
+            let stalled = h.shares.iter().filter(|s| s.stalled).count();
+            if stalled > 0 {
+                t.push_str(&format!(" · <span foreground=\"#e01b24\">{stalled} not answering</span>"));
+            }
+            self.disk.set_stats(&t);
+        }
 
         // temperatures
         self.temp.root.set_visible(!h.temps.is_empty());
@@ -450,9 +460,50 @@ fn disk_items(h: &History, who: &std::collections::HashMap<String, Vec<crate::di
             series: vec![("Read".into(), d.read.clone(), graph::BLUE, true), ("Write".into(), d.write.clone(), graph::PINK, false)],
         });
     }
-    let r: f64 = h.disks.iter().map(|d| d.read.last()).sum();
-    let w: f64 = h.disks.iter().map(|d| d.write.last()).sum();
-    (format!("{} disks · R {} · W {} · last 60 seconds", h.disks.len(), rate(r), rate(w)), items)
+    // network drives: one card each
+    let home = std::env::var("HOME").unwrap_or_default();
+    for s in &h.shares {
+        let at = match s.mount.strip_prefix(&home) {
+            Some(r) if !home.is_empty() => format!("~{r}"),
+            _ => s.mount.clone(),
+        };
+        let name = s.mount.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(&s.mount);
+        let mut st = vec![format!("<b>{}</b>", glib::markup_escape_text(&s.kind)), glib::markup_escape_text(&s.source).to_string(), format!("mounted at {}", glib::markup_escape_text(&at))];
+        if s.stalled {
+            st.push("<span foreground=\"#e01b24\"><b>not answering</b></span>".into());
+        } else if s.size > 0 {
+            st.push(format!("{} free of {}", hostinfo::bytes(s.free), hostinfo::bytes(s.size)));
+        }
+        let mut stats = st.join(" · ");
+        if s.counted {
+            stats.push_str(&format!("\nread {} · written {} since mounted", hostinfo::bytes(s.read_total), hostinfo::bytes(s.write_total)));
+        } else {
+            stats.push_str("\n<i>this kind of drive doesn't count its traffic, so no speeds; programs using it are still listed</i>");
+        }
+        stats.push('\n');
+        stats.push_str(&activity(who.get(&s.key).map(Vec::as_slice).unwrap_or_default()));
+        let resp = s.response.last();
+        items.push(DetailItem {
+            key: s.key.clone(),
+            title: format!("{name} on {}", s.server),
+            icon: "folder-remote-symbolic",
+            scale: Scale::Auto { min: 1024.0 * 1024.0 },
+            value: if s.counted { format!("R {}", rate(s.read.last())) } else { "—".into() },
+            detail: if !s.counted {
+                String::new()
+            } else if resp > 0.0 {
+                format!("W {} · {resp:.1} ms a request", rate(s.write.last()))
+            } else {
+                format!("W {}", rate(s.write.last()))
+            },
+            stats,
+            series: vec![("Read".into(), s.read.clone(), graph::BLUE, true), ("Write".into(), s.write.clone(), graph::PINK, false)],
+        });
+    }
+    let r: f64 = h.disks.iter().map(|d| d.read.last()).chain(h.shares.iter().map(|s| s.read.last())).sum();
+    let w: f64 = h.disks.iter().map(|d| d.write.last()).chain(h.shares.iter().map(|s| s.write.last())).sum();
+    let nets = if h.shares.is_empty() { String::new() } else { format!(" · {} network drives", h.shares.len()) };
+    (format!("{} disks{nets} · R {} · W {} · last 60 seconds", h.disks.len(), rate(r), rate(w)), items)
 }
 
 impl InfoView {
@@ -676,7 +727,7 @@ impl InfoView {
             self.net_detail.set(&sum, &items);
         }
         if only == Some(1) || self.disk_detail.root.is_visible() {
-            let names: Vec<String> = h.disks.iter().map(|d| d.name.clone()).collect();
+            let names: Vec<String> = h.disks.iter().map(|d| d.name.clone()).chain(h.shares.iter().map(|s| s.key.clone())).collect();
             use crate::diskio::RootState;
             let state = self.root_io.borrow().as_ref().map(|r| r.state());
             if let Some(RootState::Failed(e)) = &state {

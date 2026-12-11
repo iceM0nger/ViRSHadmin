@@ -198,6 +198,8 @@ pub struct History {
     pub ifaces: Vec<Iface>,
     /// every whole disk (not partitions, loop or zram), in name order
     pub disks: Vec<DiskDev>,
+    /// network drives (NFS, SMB, SSHFS…)
+    pub shares: Vec<crate::netdisks::Share>,
     /// the address the internet sees (looked up in the background)
     pub public_ip: Option<String>,
     /// at least one sample was taken
@@ -215,6 +217,7 @@ pub struct Sampler {
     disk: Option<(u64, u64)>,
     /// per-disk counters last second
     disk_prev: std::collections::HashMap<String, DiskCounters>,
+    net_disks: crate::netdisks::Sampler,
     at: Option<Instant>,
     pub hist: History,
 }
@@ -350,6 +353,7 @@ impl Sampler {
             }
             self.disk_prev = now_disks.into_iter().collect();
         }
+        self.net_disks.sample(&mut h.shares, secs);
 
         // power: RAPL counts energy in µJ and wraps at max_energy_range_uj
         let zones = rapl_zones(Path::new("/sys/class/powercap"));
