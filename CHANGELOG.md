@@ -4,6 +4,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- The opened Cores view's graphs are 4× bigger: 4 per row, with a larger core number and label
+
 ## [0.1.24] - 2026-12-11
 
 ### Added

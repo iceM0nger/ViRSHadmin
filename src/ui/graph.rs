@@ -636,8 +636,9 @@ pub const CSS: &str = r#"
 .graph-value { font-size: 22px; font-weight: 800; }
 .tile-label { font-size: 10px; font-weight: 700; }
 .core-detail { background-color: @window_bg_color; box-shadow: 0 6px 28px rgba(0,0,0,0.28), 0 0 0 1px alpha(currentColor, 0.08); }
-.core-tile { padding: 5px 6px 4px; border-radius: 8px; background-color: alpha(currentColor, 0.04); }
-.core-num { font-size: 18px; font-weight: 800; opacity: 0.35; margin: 2px 6px; }
+.core-tile { padding: 8px 10px 6px; border-radius: 8px; background-color: alpha(currentColor, 0.04); }
+.core-num { font-size: 34px; font-weight: 800; opacity: 0.30; margin: 4px 10px; }
+.core-tile .caption { font-size: 13px; }
 "#;
 
 #[cfg(test)]
@@ -694,17 +695,17 @@ impl CoreDetail {
                 let flow = gtk::FlowBox::builder()
                     .selection_mode(gtk::SelectionMode::None)
                     .homogeneous(true)
-                    // same 8 per row in every CCD; labels shrink to fit
-                    .min_children_per_line(8.min(cpus.len().max(1)) as u32)
-                    .max_children_per_line(8)
+                    // same 4 per row in every CCD: big graphs
+                    .min_children_per_line(4.min(cpus.len().max(1)) as u32)
+                    .max_children_per_line(4)
                     .valign(gtk::Align::Start)
-                    .column_spacing(8)
-                    .row_spacing(8)
+                    .column_spacing(10)
+                    .row_spacing(10)
                     .build();
                 let mut tiles = Vec::new();
                 for &cpu in cpus {
                     let data = Rc::new(RefCell::new(Data { series: Vec::new(), scale: Scale::Fixed(100.0), mini: false }));
-                    let area = gtk::DrawingArea::builder().content_width(56).content_height(64).hexpand(true).build();
+                    let area = gtk::DrawingArea::builder().content_width(150).content_height(130).hexpand(true).build();
                     {
                         let data = data.clone();
                         area.set_draw_func(move |a, cr, w, h| {
