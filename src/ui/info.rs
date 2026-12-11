@@ -24,6 +24,8 @@ pub struct InfoView {
     /// opened Network and Disks cards
     net_detail: ListDetail,
     disk_detail: ListDetail,
+    /// programs and files moving data, sampled only while Disks is open
+    disk_io: RefCell<crate::diskio::Sampler>,
     /// the latest samples, so an opened GPU view starts filled
     last: RefCell<Option<History>>,
     anim: RefCell<Option<adw::TimedAnimation>>,
@@ -365,7 +367,46 @@ fn net_items(h: &History) -> (String, Vec<DetailItem>) {
 }
 
 /// Every disk: its active time and its transfer rate, side by side.
-fn disk_items(h: &History) -> (String, Vec<DetailItem>) {
+/// "firefox  W 12 MB/s → ~/Videos/movie.mkv (45%)" lines for one disk.
+fn activity(procs: &[crate::diskio::ProcIo]) -> String {
+    if procs.is_empty() {
+        return "<i>no program is moving files on it right now</i>".into();
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut out = vec!["<b>Right now</b>".to_string()];
+    for p in procs {
+        let mut rw = Vec::new();
+        if p.read > 0.0 {
+            rw.push(format!("R {}", rate(p.read)));
+        }
+        if p.write > 0.0 {
+            rw.push(format!("W {}", rate(p.write)));
+        }
+        out.push(format!("<b>{}</b> ({}) · {}", glib::markup_escape_text(&p.name), p.pid, rw.join(" · ")));
+        for f in &p.files {
+            let path = match f.path.strip_prefix(&home) {
+                Some(r) if !home.is_empty() => format!("~{r}"),
+                _ => f.path.clone(),
+            };
+            let along = if !f.writing && f.size > 0 && f.pos <= f.size {
+                format!(" · {:.0}% of {}", f.pos as f64 * 100.0 / f.size as f64, hostinfo::bytes(f.size))
+            } else if f.writing {
+                format!(" · {} so far", hostinfo::bytes(f.pos))
+            } else {
+                String::new()
+            };
+            out.push(format!(
+                "   {} {} {}{along}",
+                if f.writing { "← writing" } else { "→ reading" },
+                glib::markup_escape_text(&path),
+                rate(f.rate)
+            ));
+        }
+    }
+    out.join("\n")
+}
+
+fn disk_items(h: &History, who: &std::collections::HashMap<String, Vec<crate::diskio::ProcIo>>) -> (String, Vec<DetailItem>) {
     let mut items = Vec::new();
     for d in &h.disks {
         let name = if d.model.is_empty() { d.name.clone() } else { format!("{} · {}", d.name, d.model) };
@@ -396,7 +437,12 @@ fn disk_items(h: &History) -> (String, Vec<DetailItem>) {
             scale: Scale::Auto { min: 1024.0 * 1024.0 },
             value: format!("R {}", rate(d.read.last())),
             detail: format!("W {}", rate(d.write.last())),
-            stats: format!("read {} · written {} since boot", hostinfo::bytes(d.read_total), hostinfo::bytes(d.write_total)),
+            stats: format!(
+                "read {} · written {} since boot\n{}",
+                hostinfo::bytes(d.read_total),
+                hostinfo::bytes(d.write_total),
+                activity(who.get(&d.name).map(Vec::as_slice).unwrap_or_default())
+            ),
             series: vec![("Read".into(), d.read.clone(), graph::BLUE, true), ("Write".into(), d.write.clone(), graph::PINK, false)],
         });
     }
@@ -440,7 +486,7 @@ impl InfoView {
             d.set_visible(false);
             root.add_overlay(d);
         }
-        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), net_detail, disk_detail, disk_io: Default::default(), last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
         {
             // the whole Cores card opens it
             let card = &v.live.cores.root;
@@ -580,7 +626,9 @@ impl InfoView {
             self.net_detail.set(&sum, &items);
         }
         if only == Some(1) || self.disk_detail.root.is_visible() {
-            let (sum, items) = disk_items(h);
+            let names: Vec<String> = h.disks.iter().map(|d| d.name.clone()).collect();
+            let who = self.disk_io.borrow_mut().sample(&names);
+            let (sum, items) = disk_items(h, &who);
             self.disk_detail.set(&sum, &items);
         }
     }

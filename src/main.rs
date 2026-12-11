@@ -1,5 +1,6 @@
 mod backend;
 mod config;
+mod diskio;
 mod domxml;
 mod hostdev;
 mod gpuengines;

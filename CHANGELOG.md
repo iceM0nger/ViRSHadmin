@@ -4,6 +4,12 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Disks: who's using each disk right now.** The read / write card of every disk lists the programs moving data on it (name, PID, read and write speed) and the files they're reading or writing, with each file's speed, how far a read has got (43% of 600 MiB) and how much a write has written so far. It only scans while the Disks view is open. Programs run by root (a package update, a root backup) aren't visible without root, so they don't show
+
 ## [0.1.25] - 2026-12-11
 
 ### Added
@@ -237,6 +243,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.25...HEAD
 [0.1.25]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.25
 [0.1.24]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.24
 [0.1.23]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.23
