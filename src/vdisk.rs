@@ -321,7 +321,7 @@ fn guestfish(img: &Img, rw: bool, script: &str) -> Result<String> {
     let out = child.wait_with_output()?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     if !out.status.success() && !text.contains("@@") {
-        bail!("{}", text.trim());
+        bail!("{}", explain(&text));
     }
     Ok(text)
 }
@@ -493,6 +493,8 @@ fn mount(img: &Img, dir: &Path, rw: bool) -> Result<String> {
     if out.status.success() {
         return Ok(format!("Mounted {} at {}", if rw { "read-write" } else { "read-only" }, dir.display()));
     }
+    // -i only works on a disk with an OS on it; a data disk lands here
+    let first_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     // no OS on it: the biggest file system
     let mut c = Command::new("virt-filesystems");
     guestfs_env(&mut c);
@@ -500,26 +502,82 @@ fn mount(img: &Img, dir: &Path, rw: bool) -> Result<String> {
         c.arg(format!("--format={}", img.format));
     }
     let list = c.arg("-a").arg(&img.path).arg("--long").arg("--csv").arg("-b").output().context("running virt-filesystems")?;
+    if !list.status.success() {
+        bail!("{}", explain(&String::from_utf8_lossy(&list.stderr)));
+    }
     let csv = String::from_utf8_lossy(&list.stdout);
     let Some(dev) = biggest_fs(&csv) else {
-        bail!("nothing to mount: no file system found on it (format it first)");
+        let why = if first_err.contains("no operating system") || first_err.is_empty() { String::new() } else { format!("\n{}", explain(&first_err)) };
+        bail!("libguestfs found no file system it can mount on this disk (it may be encrypted, e.g. BitLocker, or use a file system libguestfs doesn't know){why}");
     };
     let mut c = Command::new("guestmount");
     base(&mut c);
     let out = c.arg("-m").arg(&dev).arg(dir).output().context("running guestmount")?;
     if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        // Windows left NTFS half-closed: read-only still works
+        if rw && windows_dirty(&err) {
+            let mut c = Command::new("guestmount");
+            guestfs_env(&mut c);
+            if !img.format.is_empty() {
+                c.arg(format!("--format={}", img.format));
+            }
+            c.arg("-a").arg(&img.path).arg("--ro");
+            if root {
+                c.arg("-o").arg("allow_other");
+            }
+            let again = c.arg("-m").arg(&dev).arg(dir).output().context("running guestmount")?;
+            if again.status.success() {
+                return Ok(format!(
+                    "Mounted {dev} read-only at {}: Windows didn't fully shut down (Fast Startup or hibernation), so writing is refused. \
+                     For read-write, turn off Fast Startup in Windows (Power Options) and shut it down again.",
+                    dir.display()
+                ));
+            }
+        }
+        bail!("{}", explain(&err));
     }
     Ok(format!("Mounted {dev} {} at {}", if rw { "read-write" } else { "read-only" }, dir.display()))
 }
 
+fn windows_dirty(err: &str) -> bool {
+    let e = err.to_lowercase();
+    e.contains("unclean file system") || e.contains("hibernat") || e.contains("fast restart") || e.contains("metadata kept in windows cache")
+}
+
+/// libguestfs errors, plus what to do about the usual ones.
+pub fn explain(err: &str) -> String {
+    let e = err.trim();
+    let hint = if windows_dirty(e) {
+        " · Windows didn't fully shut down (Fast Startup or hibernation): turn off Fast Startup in Windows and shut it down again"
+    } else if e.contains("/dev/kvm") {
+        " · libguestfs can't use /dev/kvm: add yourself to the kvm group (sudo usermod -aG kvm $USER, then log in again)"
+    } else if e.contains("supermin") && (e.contains("kernel") || e.contains("vmlinuz")) {
+        " · libguestfs can't read the kernel it boots its helper VM with: sudo chmod 0644 /boot/vmlinuz-*"
+    } else if e.contains("Permission denied") {
+        " · this user can't open the image (it belongs to root): ViRSHadmin asks for your password for that"
+    } else if e.contains("lock") {
+        " · something else has the image open (the VM, or another mount): shut it down or unmount it first"
+    } else {
+        ""
+    };
+    // the last lines say the most; libguestfs prints a lot before them
+    let lines: Vec<&str> = e.lines().filter(|l| !l.trim().is_empty()).collect();
+    let tail = lines[lines.len().saturating_sub(4)..].join("\n");
+    format!("{}{hint}", if tail.is_empty() { "libguestfs failed without saying why".into() } else { tail })
+}
+
 /// From `virt-filesystems --long --csv -b`: the biggest mountable one.
+/// Columns are found by name (with --long there's an MBR column before Size).
 pub fn biggest_fs(csv: &str) -> Option<String> {
-    csv.lines()
-        .skip(1)
+    let mut lines = csv.lines();
+    let head: Vec<&str> = lines.next()?.split(',').collect();
+    let col = |n: &str| head.iter().position(|h| h.trim() == n);
+    let (ni, ti, vi, si) = (col("Name")?, col("Type")?, col("VFS")?, col("Size")?);
+    lines
         .filter_map(|l| {
             let f: Vec<&str> = l.split(',').collect();
-            let (name, kind, vfs, size) = (*f.first()?, *f.get(1)?, *f.get(2)?, f.get(4)?.parse::<u64>().ok()?);
+            let (name, kind, vfs, size) = (*f.get(ni)?, *f.get(ti)?, *f.get(vi)?, f.get(si)?.parse::<u64>().ok()?);
             (kind == "filesystem" && !matches!(vfs, "swap" | "unknown")).then(|| (size, name.to_string()))
         })
         .max()
@@ -546,8 +604,12 @@ mod tests {
         assert!(fs_script("/dev/sda1", "ext4", true).contains("e2fsck /dev/sda1 correct:true"));
         assert!(fs_script("/dev/sda1", "xfs", false).contains("nomodify:true"));
 
-        let csv = "Name,Type,VFS,Label,Size,Parent\n/dev/sda1,filesystem,vfat,EFI,104857600,-\n/dev/sda2,filesystem,ntfs,Data,500000000000,-\n/dev/sda3,filesystem,swap,-,8000000000000,-\n";
+        // what virt-filesystems --long --csv -b really prints (MBR before Size)
+        let csv = "Name,Type,VFS,Label,MBR,Size,Parent\n/dev/sda1,filesystem,vfat,EFI,-,104857600,-\n/dev/sda2,filesystem,ntfs,Data,-,500000000000,-\n/dev/sda3,filesystem,swap,-,-,8000000000000,-\n";
         assert_eq!(biggest_fs(csv).as_deref(), Some("/dev/sda2"));
+        assert_eq!(biggest_fs("Name,Type,VFS,Label,Size,Parent\n/dev/sda1,filesystem,ext4,-,1000,-\n").as_deref(), Some("/dev/sda1"));
+        assert_eq!(biggest_fs("Name,Type,VFS,Label,MBR,Size,Parent\n"), None);
+        assert!(explain("libguestfs: error: could not access /dev/kvm").contains("kvm group"));
 
         assert_eq!(clean_label("My \"Data\"; rm", "ntfs"), "My Data rm");
         assert_eq!(clean_label("games disk 2024", "vfat"), "GAMES DISK"); // 11 chars, trailing space trimmed

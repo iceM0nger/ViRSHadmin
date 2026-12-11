@@ -12,6 +12,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 - **Disk I/O graph** at the bottom of every disk's drop-down: that disk's live read and write
 - A VM won't start while one of its disks is mounted on this PC
 
+### Fixed
+
+- **Mount said "no file system found" on disks full of data.** `virt-filesystems --long` has an MBR column before Size, so every file system was skipped. Columns are now found by name. The message also no longer tells you to format a disk; it shows libguestfs's real error, with a hint for the usual causes (/dev/kvm access, kernel not readable, image owned by root, image in use)
+- **Windows disks that weren't fully shut down** (Fast Startup or hibernation) now mount read-only instead of failing, with how to get read-write back
+
 ## [0.1.26] - 2026-12-11
 
 ### Added
