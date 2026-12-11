@@ -121,6 +121,7 @@ pub struct Sampler {
     net: Option<(u64, u64)>,
     ifnet: std::collections::HashMap<String, (u64, u64)>,
     rapl: Vec<Option<u64>>,
+    engines: crate::gpuengines::Sampler,
     ticks: u64,
     disk: Option<(u64, u64)>,
     at: Option<Instant>,
@@ -259,14 +260,39 @@ impl Sampler {
         }
 
         // GPUs every second (keeping each one's history), monitors every 5 s
+        let mut engine_loads = self.engines.sample();
         for (fresh, busy, memp, watts) in crate::hostdev::read_gpus() {
             let mut g = match h.gpus.iter().position(|o| o.pci == fresh.pci) {
                 Some(k) => {
                     let old = h.gpus.remove(k);
-                    crate::hostdev::Gpu { busy: old.busy, mem_pct: old.mem_pct, power: old.power, ..fresh }
+                    crate::hostdev::Gpu { busy: old.busy, mem_pct: old.mem_pct, power: old.power, hist: old.hist, ..fresh }
                 }
                 None => fresh,
             };
+            // engines: DRM fdinfo when the driver has it, else what the card reports
+            let from_fdinfo = engine_loads.remove(&g.pci).filter(|e| !e.is_empty()).map(|mut e| {
+                if let Some(m) = g.mem_busy {
+                    e.push(("Memory controller".to_string(), m));
+                }
+                e
+            });
+            g.engines = from_fdinfo.unwrap_or_else(|| {
+                let mut e = Vec::new();
+                if g.live {
+                    let nv = g.vendor == "NVIDIA";
+                    e.push((if nv { "3D / Compute" } else { "GPU" }.to_string(), busy.unwrap_or(0.0)));
+                    if let Some(m) = g.mem_busy {
+                        e.push(("Memory controller".to_string(), m));
+                    }
+                    if let Some(v) = g.enc {
+                        e.push(("Video Encode".to_string(), v));
+                    }
+                    if let Some(v) = g.dec {
+                        e.push(("Video Decode".to_string(), v));
+                    }
+                }
+                e
+            });
             if g.live {
                 g.busy.push(busy.unwrap_or(0.0));
                 if let Some(m) = memp {
@@ -275,6 +301,9 @@ impl Sampler {
                 if let Some(w) = watts {
                     g.power.push(w);
                 }
+                let mut hist = std::mem::take(&mut g.hist);
+                hist.push(&g);
+                g.hist = hist;
             }
             h.gpus.push(g);
         }

@@ -44,7 +44,69 @@ pub struct Gpu {
     pub volts: Option<f64>,
     pub link: String,
     pub pstate: String,
+    /// memory controller load %, video encoder % and decoder % right now
+    pub mem_busy: Option<f64>,
+    pub enc: Option<f64>,
+    pub dec: Option<f64>,
+    /// per-engine load right now, Windows names ("3D", "Copy", "Video Decode"…)
+    pub engines: Vec<(String, f64)>,
+    /// histories for the opened GPU view (kept by hoststats)
+    pub hist: GpuHist,
 }
+
+/// 60 s of everything a GPU reports, for the big view.
+#[derive(Clone, Debug, Default)]
+pub struct GpuHist {
+    pub mem_busy: Ring,
+    pub enc: Ring,
+    pub dec: Ring,
+    pub temp: Ring,
+    pub core_mhz: Ring,
+    pub mem_mhz: Ring,
+    pub fan: Ring,
+    pub vram_gib: Ring,
+    pub shared_gib: Ring,
+    /// one ring per engine name, in the order first seen
+    pub engines: Vec<(String, Ring)>,
+}
+
+impl GpuHist {
+    /// Add this second's numbers from `g` (missing ones are skipped).
+    pub fn push(&mut self, g: &Gpu) {
+        let pairs: [(&mut Ring, Option<f64>); 7] = [
+            (&mut self.mem_busy, g.mem_busy),
+            (&mut self.enc, g.enc),
+            (&mut self.dec, g.dec),
+            (&mut self.temp, g.temp),
+            (&mut self.core_mhz, g.core_mhz),
+            (&mut self.mem_mhz, g.mem_mhz),
+            (&mut self.fan, g.fan_pct),
+        ];
+        for (r, v) in pairs {
+            if let Some(v) = v {
+                r.push(v);
+            }
+        }
+        if g.vram_total > 0 {
+            self.vram_gib.push(g.vram_used as f64 / GIB);
+        }
+        if g.gtt_total > 0 {
+            self.shared_gib.push(g.gtt_used as f64 / GIB);
+        }
+        for (name, v) in &g.engines {
+            match self.engines.iter_mut().find(|e| e.0 == *name) {
+                Some(e) => e.1.push(*v),
+                None => {
+                    let mut r = Ring::default();
+                    r.push(*v);
+                    self.engines.push((name.clone(), r));
+                }
+            }
+        }
+    }
+}
+
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// One line of `nvidia-smi --query-gpu` (see NV_FIELDS).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,9 +124,13 @@ pub struct NvSample {
     pub mem_mhz: Option<f64>,
     pub fan: Option<f64>,
     pub pstate: String,
+    pub enc: Option<f64>,
+    pub dec: Option<f64>,
 }
 
 const NV_FIELDS: &str = "pci.bus_id,name,utilization.gpu,utilization.memory,memory.used,memory.total,power.draw,power.limit,temperature.gpu,clocks.gr,clocks.mem,fan.speed,pstate";
+/// video engines; older drivers don't know these fields, so they're checked first
+const NV_VIDEO: &str = ",utilization.encoder,utilization.decoder";
 
 pub fn parse_nv_line(l: &str) -> Option<NvSample> {
     let f: Vec<&str> = l.split(',').map(str::trim).collect();
@@ -89,6 +155,8 @@ pub fn parse_nv_line(l: &str) -> Option<NvSample> {
         mem_mhz: n(10),
         fan: n(11),
         pstate: f[12].to_string(),
+        enc: f.get(13).and_then(|v| v.parse().ok()),
+        dec: f.get(14).and_then(|v| v.parse().ok()),
     })
 }
 
@@ -97,8 +165,15 @@ pub fn parse_nv_line(l: &str) -> Option<NvSample> {
 fn nvidia() -> Option<HashMap<String, NvSample>> {
     static NV: OnceLock<Option<Arc<Mutex<HashMap<String, NvSample>>>>> = OnceLock::new();
     let shared = NV.get_or_init(|| {
+        let video = Command::new("nvidia-smi")
+            .args([&format!("--query-gpu=pci.bus_id{NV_VIDEO}"), "--format=csv,noheader"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        let fields = if video { format!("{NV_FIELDS}{NV_VIDEO}") } else { NV_FIELDS.to_string() };
         let mut child = Command::new("nvidia-smi")
-            .args([&format!("--query-gpu={NV_FIELDS}"), "--format=csv,noheader,nounits", "-lms", "1000"])
+            .args([&format!("--query-gpu={fields}"), "--format=csv,noheader,nounits", "-lms", "1000"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
@@ -230,6 +305,9 @@ pub fn read_gpus() -> Vec<(Gpu, Option<f64>, Option<f64>, Option<f64>)> {
                         g.mem_mhz = s.mem_mhz;
                         g.fan_pct = s.fan;
                         g.pstate = s.pstate.clone();
+                        g.mem_busy = s.mem_busy;
+                        g.enc = s.enc;
+                        g.dec = s.dec;
                     }
                     None if nv.is_none() => g.note = "install nvidia-utils for live numbers: pala -S nvidia-utils".into(),
                     None => g.note = "waiting for nvidia-smi…".into(),
@@ -237,6 +315,7 @@ pub fn read_gpus() -> Vec<(Gpu, Option<f64>, Option<f64>, Option<f64>)> {
             } else {
                 // amdgpu / i915 / xe sysfs
                 busy = num(d.join("gpu_busy_percent"));
+                g.mem_busy = num(d.join("mem_busy_percent"));
                 let u = |f: &str| read(d.join(f)).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
                 g.vram_used = u("mem_info_vram_used");
                 g.vram_total = u("mem_info_vram_total");

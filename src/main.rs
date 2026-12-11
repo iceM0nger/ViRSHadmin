@@ -2,6 +2,7 @@ mod backend;
 mod config;
 mod domxml;
 mod hostdev;
+mod gpuengines;
 mod hooks;
 mod hostinfo;
 mod hoststats;

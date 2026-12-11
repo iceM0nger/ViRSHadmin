@@ -42,6 +42,7 @@ struct Data {
 }
 
 /// One card: title, legend, big current value, and the chart.
+#[derive(Clone)]
 pub struct Graph {
     pub root: gtk::Box,
     area: gtk::DrawingArea,
@@ -131,6 +132,11 @@ impl Graph {
     pub fn set_stats(&self, markup: &str) {
         self.stats.set_visible(!markup.is_empty());
         self.stats.set_markup(markup);
+    }
+
+    /// Chart height in pixels (the big views use taller charts).
+    pub fn set_chart_height(&self, h: i32) {
+        self.area.set_content_height(h);
     }
 
     pub fn set_value(&self, value: &str, detail: &str) {
@@ -754,6 +760,164 @@ impl CoreDetail {
                 data.borrow_mut().series = vec![(ring, heat(l), true)];
                 area.queue_draw();
             }
+        }
+    }
+}
+
+/// A GPU card opened up, like Windows Task Manager's GPU page: a big graph
+/// per engine (3D, Compute, Copy, Video…), memory, then power, temperature,
+/// clocks and fan.
+pub struct GpuDetail {
+    pub root: gtk::Box,
+    pub close: gtk::Button,
+    title: gtk::Label,
+    summary: gtk::Label,
+    facts: gtk::Label,
+    engines: gtk::FlowBox,
+    memory: gtk::FlowBox,
+    sensors: gtk::FlowBox,
+    /// (key, card) per section; rebuilt when another GPU is shown
+    cards: RefCell<Vec<(String, Graph)>>,
+    shown: RefCell<String>,
+}
+
+fn big_flow(per_row: u32) -> gtk::FlowBox {
+    gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .homogeneous(true)
+        .min_children_per_line(per_row)
+        .max_children_per_line(per_row)
+        .valign(gtk::Align::Start)
+        .column_spacing(10)
+        .row_spacing(10)
+        .build()
+}
+
+fn section(title: &str) -> gtk::Label {
+    gtk::Label::builder().label(title).xalign(0.0).css_classes(["caption-heading"]).margin_top(4).build()
+}
+
+impl GpuDetail {
+    pub fn new() -> GpuDetail {
+        let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["card", "graph-card", "core-detail"]).build();
+        let head = gtk::Box::builder().spacing(8).build();
+        let close = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back (Esc)").css_classes(["flat", "circular"]).build();
+        head.append(&close);
+        head.append(&super::icons::header("video-display-symbolic"));
+        let title = gtk::Label::builder().css_classes(["heading"]).xalign(0.0).build();
+        head.append(&title);
+        let summary = gtk::Label::builder().css_classes(["dim-label", "caption"]).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        head.append(&summary);
+        root.append(&head);
+        let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        let (engines, memory, sensors) = (big_flow(2), big_flow(2), big_flow(2));
+        body.append(&section("Engines"));
+        body.append(&engines);
+        body.append(&section("Memory"));
+        body.append(&memory);
+        body.append(&section("Power, temperature, clocks"));
+        body.append(&sensors);
+        let facts = gtk::Label::builder().xalign(0.0).wrap(true).use_markup(true).selectable(true).css_classes(["caption"]).margin_top(4).build();
+        body.append(&facts);
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build();
+        root.append(&scroll);
+        GpuDetail { root, close, title, summary, facts, engines, memory, sensors, cards: RefCell::default(), shown: RefCell::default() }
+    }
+
+    fn card(&self, flow: &gtk::FlowBox, key: &str, title: &str, icon: &str, scale: Scale) -> Graph {
+        if let Some((_, g)) = self.cards.borrow().iter().find(|c| c.0 == key) {
+            return g.clone();
+        }
+        let g = Graph::new(title, icon, scale);
+        g.set_chart_height(170);
+        flow.insert(&g.root, -1);
+        if let Some(c) = g.root.parent() {
+            c.set_focusable(false);
+        }
+        self.cards.borrow_mut().push((key.to_string(), g.clone()));
+        g
+    }
+
+    /// Show GPU `g`; `name` is its display name, `facts` the card's details (markup).
+    pub fn set(&self, g: &crate::hostdev::Gpu, name: &str, facts: &str) {
+        if *self.shown.borrow() != g.pci {
+            for f in [&self.engines, &self.memory, &self.sensors] {
+                while let Some(c) = f.first_child() {
+                    f.remove(&c);
+                }
+            }
+            self.cards.borrow_mut().clear();
+            *self.shown.borrow_mut() = g.pci.clone();
+        }
+        self.title.set_label(name);
+        self.summary.set_label(&if g.live { format!("{:.0}% load · last 60 seconds", g.busy.last()) } else { g.note.clone() });
+        self.facts.set_markup(facts);
+        let h = &g.hist;
+
+        // engines
+        for (i, (e, ring)) in h.engines.iter().enumerate() {
+            let c = self.card(&self.engines, &format!("e:{e}"), e, "video-display-symbolic", Scale::Fixed(100.0));
+            let now = g.engines.iter().find(|x| x.0 == *e).map(|x| x.1).unwrap_or(0.0);
+            c.set_value(&format!("{now:.0}%"), "");
+            let col = [VIOLET, BLUE, TEAL, PINK, ORANGE, GREEN, AMBER, CYAN][i % 8];
+            c.set(vec![(e.as_str(), ring, col, true)]);
+        }
+        self.engines.set_visible(!h.engines.is_empty());
+
+        // memory
+        let gib = |b: u64| b as f64 / (1024.0 * 1024.0 * 1024.0);
+        if g.vram_total > 0 {
+            let c = self.card(&self.memory, "vram", "Dedicated memory (VRAM)", "media-flash-symbolic", Scale::Fixed(gib(g.vram_total)));
+            let pct = g.vram_used as f64 * 100.0 / g.vram_total.max(1) as f64;
+            c.set_value(&crate::hostinfo::bytes(g.vram_used), &format!("of {} · {pct:.0}%", crate::hostinfo::bytes(g.vram_total)));
+            c.set(vec![("VRAM", &h.vram_gib, CYAN, true)]);
+        }
+        if g.gtt_total > 0 {
+            let c = self.card(&self.memory, "gtt", "Shared memory (system RAM)", "media-flash-symbolic", Scale::Fixed(gib(g.gtt_total)));
+            c.set_value(&crate::hostinfo::bytes(g.gtt_used), &format!("of {}", crate::hostinfo::bytes(g.gtt_total)));
+            c.set(vec![("Shared", &h.shared_gib, TEAL, true)]);
+        }
+        self.memory.set_visible(g.vram_total > 0 || g.gtt_total > 0);
+
+        // sensors
+        if !g.power.0.is_empty() {
+            let scale = match g.power_limit {
+                Some(l) => Scale::Fixed(l),
+                None => Scale::Auto { min: 20.0 },
+            };
+            let c = self.card(&self.sensors, "power", "Power", "battery-full-charged-symbolic", scale);
+            let limit = g.power_limit.map(|l| format!("of {l:.0} W limit")).unwrap_or_default();
+            c.set_value(&format!("{:.0} W", g.power.last()), &limit);
+            c.set(vec![("Power", &g.power, AMBER, true)]);
+        }
+        if !h.temp.0.is_empty() {
+            let c = self.card(&self.sensors, "temp", "Temperature", "weather-clear-symbolic", Scale::Range { span: 20.0 });
+            c.set_value(&format!("{:.0} °C", h.temp.last()), "");
+            c.set(vec![("GPU", &h.temp, RED, false)]);
+        }
+        if !h.core_mhz.0.is_empty() || !h.mem_mhz.0.is_empty() {
+            let c = self.card(&self.sensors, "clock", "Clocks", "power-profile-performance-symbolic", Scale::Auto { min: 500.0 });
+            let mut v = Vec::new();
+            if let Some(m) = g.core_mhz {
+                v.push(format!("core {m:.0} MHz"));
+            }
+            if let Some(m) = g.mem_mhz {
+                v.push(format!("memory {m:.0} MHz"));
+            }
+            c.set_value(&g.core_mhz.map(|m| format!("{:.2} GHz", m / 1000.0)).unwrap_or_else(|| "—".into()), &v.join(" · "));
+            let mut lines = Vec::new();
+            if !h.core_mhz.0.is_empty() {
+                lines.push(("Core", &h.core_mhz, VIOLET, false));
+            }
+            if !h.mem_mhz.0.is_empty() {
+                lines.push(("Memory", &h.mem_mhz, PINK, false));
+            }
+            c.set(lines);
+        }
+        if !h.fan.0.is_empty() {
+            let c = self.card(&self.sensors, "fan", "Fan", "emblem-synchronizing-symbolic", Scale::Fixed(100.0));
+            c.set_value(&format!("{:.0}%", h.fan.last()), "");
+            c.set(vec![("Fan", &h.fan, BLUE, true)]);
         }
     }
 }

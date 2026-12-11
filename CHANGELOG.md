@@ -6,6 +6,13 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Open a GPU card:** click a graphics card on the Info tab and it grows into a big view like Windows Task Manager's GPU page, with the same back arrow / Esc
+  - **Engines:** one big graph each. AMD and Intel show 3D, Compute, Copy, Video Encode/Decode, JPEG… as the apps using the GPU report them; NVIDIA shows 3D / Compute, Memory controller, Video Encode and Video Decode
+  - **Memory:** dedicated (VRAM) and shared (system RAM) use
+  - **Power** (against its limit), **temperature**, **clocks** (core and memory) and **fan**
+  - the card's details underneath: driver, PCI address, link, screens it drives
+
 ### Changed
 - The opened Cores view's graphs are 4× bigger: 4 per row, with a larger core number and label
 

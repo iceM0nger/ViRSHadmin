@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use super::graph::{self, CoreDetail, CoreGrid, Graph, IfaceList, MonitorList, Scale};
+use super::graph::{self, CoreDetail, CoreGrid, GpuDetail, Graph, IfaceList, MonitorList, Scale};
 use crate::hostinfo::{self, Section};
 use crate::hoststats::History;
 
@@ -17,6 +17,12 @@ pub struct InfoView {
     page: adw::PreferencesPage,
     /// opened Cores card: shown over the whole page, grows out of the card
     detail: CoreDetail,
+    /// an opened GPU card, the same way
+    gpu_detail: GpuDetail,
+    /// which GPU is open (index into History::gpus)
+    gpu_open: std::cell::Cell<Option<usize>>,
+    /// the latest samples, so an opened GPU view starts filled
+    last: RefCell<Option<History>>,
     anim: RefCell<Option<adw::TimedAnimation>>,
     groups: RefCell<Vec<adw::PreferencesGroup>>,
     text: RefCell<String>,
@@ -37,6 +43,8 @@ struct Live {
     /// one card per GPU, made as GPUs show up
     gpus: RefCell<Vec<Graph>>,
     flow: gtk::FlowBox,
+    /// called with a GPU card's index when it's clicked
+    on_gpu: RefCell<Option<Rc<dyn Fn(usize)>>>,
     power: Graph,
     ifaces: IfaceList,
     monitors: MonitorList,
@@ -60,6 +68,7 @@ impl Live {
             ifaces: IfaceList::new(),
             monitors: MonitorList::new(),
             gpus: RefCell::default(),
+            on_gpu: RefCell::default(),
             flow: gtk::FlowBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
                 .homogeneous(true)
@@ -91,7 +100,7 @@ impl Live {
         l
     }
 
-    fn update(&self, h: &History, opened: Option<&CoreDetail>) {
+    fn update(&self, h: &History, opened: Option<&CoreDetail>, gpu: Option<(usize, &GpuDetail)>) {
         if !h.ready {
             return;
         }
@@ -179,6 +188,18 @@ impl Live {
             while cards.len() < h.gpus.len() {
                 let g = Graph::new("Graphics", "video-display-symbolic", Scale::Fixed(100.0));
                 g.root.set_width_request(280);
+                // the whole card opens the big GPU view
+                g.root.set_cursor_from_name(Some("pointer"));
+                g.root.set_tooltip_text(Some("Click to open this GPU's engines, memory and sensors"));
+                let click = gtk::GestureClick::new();
+                let idx = cards.len();
+                let cb = self.on_gpu.borrow().clone();
+                click.connect_released(move |_, _, _, _| {
+                    if let Some(cb) = &cb {
+                        cb(idx);
+                    }
+                });
+                g.root.add_controller(click);
                 self.flow.insert(&g.root, -1);
                 if let Some(c) = g.root.parent() {
                     c.set_focusable(false);
@@ -191,8 +212,9 @@ impl Live {
                     self.flow.remove(&c);
                 }
             }
-            for (card, g) in cards.iter().zip(&h.gpus) {
-                card.set_title(&if g.name.starts_with(g.vendor) { g.name.clone() } else { format!("{} {}", g.vendor, g.name) });
+            for (i, (card, g)) in cards.iter().zip(&h.gpus).enumerate() {
+                let name = if g.name.starts_with(g.vendor) { g.name.clone() } else { format!("{} {}", g.vendor, g.name) };
+                card.set_title(&name);
                 let watts = g.power.0.back().map(|w| format!(" · {w:.0} W")).unwrap_or_default();
                 if g.live {
                     card.set_value(&format!("{:.0}%", g.busy.last()), &format!("load{watts}"));
@@ -242,6 +264,11 @@ impl Live {
                     st.push(format!("<span foreground='#f59e0b'>{}</span>", glib::markup_escape_text(&g.note)));
                 }
                 card.set_stats(&st.join(" · "));
+                if let Some((open, d)) = gpu {
+                    if open == i {
+                        d.set(g, &name, &st.join(" · "));
+                    }
+                }
                 let mut series = vec![("Load", &g.busy, graph::TEAL, true)];
                 if !g.mem_pct.0.is_empty() {
                     series.push(("Memory", &g.mem_pct, graph::VIOLET, false));
@@ -313,7 +340,10 @@ impl InfoView {
         let detail = CoreDetail::new();
         detail.root.set_visible(false);
         root.add_overlay(&detail.root);
-        let v = Rc::new(InfoView { root, page, detail, anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
+        let gpu_detail = GpuDetail::new();
+        gpu_detail.root.set_visible(false);
+        root.add_overlay(&gpu_detail.root);
+        let v = Rc::new(InfoView { root, page, detail, gpu_detail, gpu_open: Default::default(), last: RefCell::default(), anim: RefCell::default(), groups: RefCell::default(), text: RefCell::default(), copy_btn, refresh_btn, live });
         {
             // the whole Cores card opens it
             let card = &v.live.cores.root;
@@ -333,12 +363,28 @@ impl InfoView {
                     v.open_cores(false);
                 }
             });
+            let w = Rc::downgrade(&v);
+            *v.live.on_gpu.borrow_mut() = Some(Rc::new(move |i| {
+                if let Some(v) = w.upgrade() {
+                    v.open_gpu(Some(i));
+                }
+            }));
+            let w = Rc::downgrade(&v);
+            v.gpu_detail.close.connect_clicked(move |_| {
+                if let Some(v) = w.upgrade() {
+                    v.open_gpu(None);
+                }
+            });
             let keys = gtk::EventControllerKey::new();
             let w = Rc::downgrade(&v);
             keys.connect_key_pressed(move |_, k, _, _| {
                 if let Some(v) = w.upgrade() {
                     if k == gtk::gdk::Key::Escape && v.detail.root.is_visible() {
                         v.open_cores(false);
+                        return glib::Propagation::Stop;
+                    }
+                    if k == gtk::gdk::Key::Escape && v.gpu_detail.root.is_visible() {
+                        v.open_gpu(None);
                         return glib::Propagation::Stop;
                     }
                 }
@@ -364,12 +410,35 @@ impl InfoView {
     /// Grow the Cores card into the whole page (or shrink it back), from
     /// where the card sits on screen.
     fn open_cores(self: &Rc<Self>, open: bool) {
+        let (d, from, back) = (self.detail.root.clone(), self.live.cores.root.clone(), self.detail.close.clone());
+        self.grow(&d, &from, &back, open);
+    }
+
+    /// Open GPU card `i` (None: close the open one).
+    fn open_gpu(self: &Rc<Self>, i: Option<usize>) {
+        let idx = i.or(self.gpu_open.get());
+        let Some(card) = idx.and_then(|k| self.live.gpus.borrow().get(k).map(|g| g.root.clone())) else { return };
+        if i.is_some() {
+            self.gpu_open.set(i);
+            // fill it before it shows
+            if let Some(h) = self.last.borrow().as_ref() {
+                self.live.update(h, None, i.map(|k| (k, &self.gpu_detail)));
+            }
+        }
+        let (d, back) = (self.gpu_detail.root.clone(), self.gpu_detail.close.clone());
+        self.grow(&d, &card, &back, i.is_some());
+        if i.is_none() {
+            self.gpu_open.set(None);
+        }
+    }
+
+    /// Grow overlay `d` out of card `src` to fill the page, or shrink it back.
+    fn grow(self: &Rc<Self>, d: &gtk::Box, src: &gtk::Box, back: &gtk::Button, open: bool) {
         if let Some(a) = self.anim.borrow_mut().take() {
             a.skip();
         }
-        let d = &self.detail.root;
         let (w, h) = (self.root.width() as f64, self.root.height() as f64);
-        let from = self.live.cores.root.compute_bounds(&self.root).map(|b| {
+        let from = src.compute_bounds(&self.root).map(|b| {
             (b.x() as f64, b.y() as f64, w - (b.x() + b.width()) as f64, h - (b.y() + b.height()) as f64)
         });
         // card on screen: grow from it; scrolled away: grow from the middle
@@ -392,7 +461,7 @@ impl InfoView {
         if open {
             place(0.0);
             d.set_visible(true);
-            self.detail.close.grab_focus();
+            back.grab_focus();
         }
         let target = adw::CallbackAnimationTarget::new(place);
         let anim = adw::TimedAnimation::builder()
@@ -404,13 +473,10 @@ impl InfoView {
             .target(&target)
             .build();
         if !open {
-            let d = d.clone();
-            let w = Rc::downgrade(self);
+            let (d, src) = (d.clone(), src.clone());
             anim.connect_done(move |_| {
                 d.set_visible(false);
-                if let Some(v) = w.upgrade() {
-                    v.live.cores.root.grab_focus();
-                }
+                src.grab_focus();
             });
         }
         anim.play();
@@ -431,7 +497,11 @@ impl InfoView {
     pub fn update_live(&self, h: &History) {
         if self.live.group.is_visible() && self.root.is_mapped() {
             // kept current while closed too, so it opens already filled
-            self.live.update(h, Some(&self.detail));
+            let gpu = self.gpu_open.get().map(|k| (k, &self.gpu_detail));
+            self.live.update(h, Some(&self.detail), gpu);
+            if self.gpu_open.get().is_none() {
+                *self.last.borrow_mut() = Some(h.clone());
+            }
         }
     }
 
