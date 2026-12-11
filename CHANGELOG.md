@@ -4,6 +4,19 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Network cards open up:** click a card on the Devices tab to change it in place
+  - **Adapter:** VirtIO, Intel e1000e, e1000 or Realtek rtl8139
+  - **Connect to:** any libvirt network, with its subnet shown; or the bridge name for bridged cards
+  - **MAC address:** edit it, or roll a random one in QEMU's 52:54:00 range
+  - **Fixed IP:** reserves an address for the card in the network's DHCP. It's checked against the subnet, the gateway and other reservations, and moves along when the MAC or network changes. The card's line shows "fixed IP …"
+- **Shared folders** on the Devices tab: share a host folder with the guest over virtiofs, optionally read-only
+  - the mount tag follows the folder name; the VM's memory is set to shared, which virtiofs needs
+  - warns when virtiofsd isn't installed (`pala -S virtiofsd`)
+  - shows how to mount it in Linux and Windows guests
+
 ## [0.1.22] - 2026-12-11
 
 ### Added

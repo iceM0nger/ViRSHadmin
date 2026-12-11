@@ -30,7 +30,7 @@ manage your VMs from a phone or another PC.
 - VM list with live state, CPU % and memory, refreshed every 2 s
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
-- **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…)
+- **Devices**: add/remove disks (a new qcow2 in a pool, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…); **network cards** you can open to change the adapter, MAC and a fixed IP; **shared folders** between host and guest (virtiofs)
 - **Snapshots**: take, revert, delete
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
 - Delete a VM, optionally with its disk images

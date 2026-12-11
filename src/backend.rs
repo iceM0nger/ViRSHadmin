@@ -101,6 +101,83 @@ pub struct PciDev {
     pub iommu_group: String,
 }
 
+/// A libvirt network's IPv4 DHCP setup: where fixed IPs can go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NetDhcp {
+    pub name: String,
+    pub active: bool,
+    /// the host's address on it (the gateway), e.g. 192.168.122.1
+    pub gateway: std::net::Ipv4Addr,
+    pub prefix: u8,
+    /// handed out dynamically
+    pub range: Option<(std::net::Ipv4Addr, std::net::Ipv4Addr)>,
+    /// fixed IPs: (mac, ip, name)
+    pub hosts: Vec<(String, String, String)>,
+}
+
+impl NetDhcp {
+    pub fn subnet(&self) -> String {
+        let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix as u32) };
+        format!("{}/{}", std::net::Ipv4Addr::from(u32::from(self.gateway) & mask), self.prefix)
+    }
+
+    pub fn fixed_ip(&self, mac: &str) -> Option<&str> {
+        self.hosts.iter().find(|h| h.0.eq_ignore_ascii_case(mac)).map(|h| h.1.as_str())
+    }
+
+    /// Is `ip` usable as a fixed address for `mac` on this network?
+    pub fn check(&self, ip: &str, mac: &str) -> Result<std::net::Ipv4Addr> {
+        let a: std::net::Ipv4Addr = ip.trim().parse().map_err(|_| anyhow!("“{ip}” isn't an IPv4 address"))?;
+        let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix as u32) };
+        let (n, g) = (u32::from(a), u32::from(self.gateway));
+        if n & mask != g & mask {
+            bail!("{a} isn't in this network ({})", self.subnet());
+        }
+        if n == g {
+            bail!("{a} is the host's own address on this network");
+        }
+        if n & !mask == 0 || n & !mask == !mask {
+            bail!("{a} is the network or broadcast address");
+        }
+        if let Some(h) = self.hosts.iter().find(|h| h.1 == a.to_string() && !h.0.eq_ignore_ascii_case(mac)) {
+            bail!("{a} is already reserved for {}", h.0);
+        }
+        Ok(a)
+    }
+}
+
+pub fn parse_net_dhcp(xml: &str) -> Option<NetDhcp> {
+    let root = domxml::parse(xml).ok()?;
+    let name = root.get_child("name").and_then(|n| n.get_text()).map(|t| t.trim().to_string()).unwrap_or_default();
+    for ip in root.children.iter().filter_map(|n| n.as_element()).filter(|e| e.name == "ip") {
+        let at = |k: &str| ip.attributes.get(k).map(|s| s.as_str()).unwrap_or("");
+        if !matches!(at("family"), "" | "ipv4") {
+            continue;
+        }
+        let Ok(gateway) = at("address").parse::<std::net::Ipv4Addr>() else { continue };
+        let prefix = match (at("prefix").parse::<u8>(), at("netmask").parse::<std::net::Ipv4Addr>()) {
+            (Ok(p), _) => p,
+            (_, Ok(m)) => u32::from(m).count_ones() as u8,
+            _ => 24,
+        };
+        let dhcp = ip.get_child("dhcp");
+        let range = dhcp.and_then(|d| d.get_child("range")).and_then(|r| {
+            let a = |k: &str| r.attributes.get(k).and_then(|v| v.parse().ok());
+            Some((a("start")?, a("end")?))
+        });
+        let hosts = dhcp
+            .into_iter()
+            .flat_map(|d| d.children.iter().filter_map(|n| n.as_element()).filter(|e| e.name == "host"))
+            .map(|h| {
+                let g = |k: &str| h.attributes.get(k).cloned().unwrap_or_default();
+                (g("mac").to_lowercase(), g("ip"), g("name"))
+            })
+            .collect();
+        return Some(NetDhcp { name, active: false, gateway, prefix, range, hosts });
+    }
+    None
+}
+
 /// A USB device plugged into the host (what lsusb lists).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UsbDev {
@@ -658,6 +735,49 @@ impl Backend {
         Ok(out)
     }
 
+    /// DHCP setup of a libvirt network (None: no IPv4 DHCP there).
+    pub fn net_dhcp(&self, net: &str) -> Result<Option<NetDhcp>> {
+        let n = self.conn.lookup_network_by_name(net).map_err(e)?;
+        let xml = n.xml_desc(0).map_err(e)?;
+        Ok(parse_net_dhcp(&xml).map(|mut d| {
+            d.active = n.is_active().unwrap_or(false);
+            d
+        }))
+    }
+
+    /// Reserve `ip` for `mac` in the network's DHCP (None removes it). When
+    /// the card's MAC changed, `old_mac`'s reservation is dropped first.
+    pub fn set_fixed_ip(&self, net: &str, mac: &str, old_mac: Option<&str>, ip: Option<&str>) -> Result<()> {
+        let n = self.conn.lookup_network_by_name(net).map_err(e)?;
+        let mut d = parse_net_dhcp(&n.xml_desc(0).map_err(e)?).ok_or_else(|| anyhow!("network “{net}” has no IPv4 DHCP, so it can't hand out fixed IPs"))?;
+        let flags = sys::VIR_NETWORK_UPDATE_AFFECT_CONFIG | if n.is_active().unwrap_or(false) { sys::VIR_NETWORK_UPDATE_AFFECT_LIVE } else { 0 };
+        let host = |m: &str, ip: &str, name: &str| {
+            let nm = if name.is_empty() { String::new() } else { format!(" name='{}'", domxml::esc(name)) };
+            format!("<host mac='{}'{nm} ip='{}'/>", domxml::esc(m), domxml::esc(ip))
+        };
+        let section = sys::VIR_NETWORK_SECTION_IP_DHCP_HOST;
+        if let Some(old) = old_mac.filter(|o| !o.eq_ignore_ascii_case(mac)) {
+            if let Some(h) = d.hosts.iter().find(|h| h.0.eq_ignore_ascii_case(old)).cloned() {
+                n.update(sys::VIR_NETWORK_UPDATE_COMMAND_DELETE, section, -1, &host(&h.0, &h.1, &h.2), flags).map_err(e)?;
+                d.hosts.retain(|x| !x.0.eq_ignore_ascii_case(old));
+            }
+        }
+        let current = d.hosts.iter().find(|h| h.0.eq_ignore_ascii_case(mac));
+        match (current, ip.map(str::trim).filter(|i| !i.is_empty())) {
+            (Some(h), None) => n.update(sys::VIR_NETWORK_UPDATE_COMMAND_DELETE, section, -1, &host(&h.0, &h.1, &h.2), flags).map_err(e)?,
+            (Some(h), Some(ip)) if h.1 != ip => {
+                let a = d.check(ip, mac)?;
+                n.update(sys::VIR_NETWORK_UPDATE_COMMAND_MODIFY, section, -1, &host(mac, &a.to_string(), &h.2), flags).map_err(e)?
+            }
+            (None, Some(ip)) => {
+                let a = d.check(ip, mac)?;
+                n.update(sys::VIR_NETWORK_UPDATE_COMMAND_ADD_LAST, section, -1, &host(mac, &a.to_string(), ""), flags).map_err(e)?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// USB devices on the host, from libvirt (works for remote hosts too),
     /// falling back to this PC's sysfs when the connection is local.
     pub fn usb_devices(&self) -> Result<Vec<UsbDev>> {
@@ -681,6 +801,37 @@ mod tests {
     //! Runs against libvirt's built-in test driver (no daemon, no KVM needed).
     use super::*;
     use crate::domxml::{NewVm, Nic, OsKind};
+
+    #[test]
+    fn network_dhcp_and_fixed_ip_checks() {
+        let x = "<network><name>default</name><ip address='192.168.122.1' netmask='255.255.255.0'><dhcp>\
+            <range start='192.168.122.2' end='192.168.122.254'/><host mac='52:54:00:AA:00:01' name='nas' ip='192.168.122.10'/></dhcp></ip></network>";
+        let d = parse_net_dhcp(x).unwrap();
+        assert_eq!((d.prefix, d.subnet().as_str()), (24, "192.168.122.0/24"));
+        assert_eq!(d.fixed_ip("52:54:00:aa:00:01"), Some("192.168.122.10"));
+        assert!(d.check("192.168.122.50", "52:54:00:4c:2f:05").is_ok());
+        assert!(d.check("10.0.0.5", "x").is_err(), "other subnet");
+        assert!(d.check("192.168.122.1", "x").is_err(), "gateway");
+        assert!(d.check("192.168.122.255", "x").is_err(), "broadcast");
+        assert!(d.check("192.168.122.10", "52:54:00:4c:2f:05").is_err(), "taken");
+        assert!(d.check("192.168.122.10", "52:54:00:aa:00:01").is_ok(), "own reservation");
+        assert!(parse_net_dhcp("<network><name>iso</name></network>").is_none());
+        // set and remove on the test driver's own network
+        let b = Backend::open("test:///default").unwrap();
+        let net = b.networks().unwrap()[0].name.clone();
+        if b.net_dhcp(&net).unwrap().is_some() {
+            let d = b.net_dhcp(&net).unwrap().unwrap();
+            let ip = std::net::Ipv4Addr::from(u32::from(d.gateway) + 77).to_string();
+            b.set_fixed_ip(&net, "52:54:00:12:34:56", None, Some(&ip)).unwrap();
+            assert_eq!(b.net_dhcp(&net).unwrap().unwrap().fixed_ip("52:54:00:12:34:56"), Some(ip.as_str()));
+            // MAC changed: the reservation moves with it
+            b.set_fixed_ip(&net, "52:54:00:65:43:21", Some("52:54:00:12:34:56"), Some(&ip)).unwrap();
+            let d = b.net_dhcp(&net).unwrap().unwrap();
+            assert_eq!((d.fixed_ip("52:54:00:12:34:56"), d.fixed_ip("52:54:00:65:43:21")), (None, Some(ip.as_str())));
+            b.set_fixed_ip(&net, "52:54:00:65:43:21", None, None).unwrap();
+            assert_eq!(b.net_dhcp(&net).unwrap().unwrap().fixed_ip("52:54:00:65:43:21"), None);
+        }
+    }
 
     #[test]
     fn usb_nodedev_xml() {

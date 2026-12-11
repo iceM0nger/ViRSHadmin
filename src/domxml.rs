@@ -132,7 +132,19 @@ pub struct VmConfig {
     pub disks: Vec<Disk>,
     pub nics: Vec<Nic>,
     pub hostdevs: Vec<HostDev>,
+    pub filesystems: Vec<SharedFolder>,
     pub has_tpm: bool,
+}
+
+/// A host folder shared with the guest (`<filesystem>`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SharedFolder {
+    pub source: String,
+    /// mount tag the guest uses
+    pub tag: String,
+    /// virtiofs | 9p (path) | …
+    pub driver: String,
+    pub readonly: bool,
 }
 
 pub fn read(root: &Element) -> VmConfig {
@@ -249,6 +261,14 @@ pub fn read(root: &Element) -> VmConfig {
             .map(|m| attr(m, "type").to_string())
             .unwrap_or_else(|| "none".into());
         c.has_tpm = child(dev, "tpm").is_some();
+        for f in children(dev, "filesystem") {
+            c.filesystems.push(SharedFolder {
+                source: child(f, "source").map(|s| attr(s, "dir").to_string()).unwrap_or_default(),
+                tag: child(f, "target").map(|t| attr(t, "dir").to_string()).unwrap_or_default(),
+                driver: child(f, "driver").map(|d| attr(d, "type").to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| "9p".into()),
+                readonly: child(f, "readonly").is_some(),
+            });
+        }
     }
     c
 }
@@ -490,6 +510,97 @@ pub fn add_nic(root: &mut Element, n: &Nic) -> Result<()> {
     push_device(root, &nic_xml(n))
 }
 
+/// "52:54:00:ab:cd:ef" (any case) is a valid unicast MAC.
+pub fn valid_mac(mac: &str) -> bool {
+    let parts: Vec<&str> = mac.split(':').collect();
+    parts.len() == 6
+        && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()))
+        && u8::from_str_radix(parts[0], 16).is_ok_and(|b| b & 1 == 0)
+}
+
+/// A random MAC in QEMU's 52:54:00 range.
+pub fn random_mac() -> String {
+    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) ^ (std::process::id() as u64) << 32;
+    let mut next = || {
+        // xorshift: plenty for a MAC
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed & 0xff) as u8
+    };
+    format!("52:54:00:{:02x}:{:02x}:{:02x}", next(), next(), next())
+}
+
+/// Change NIC #index: model, source (for network/bridge NICs) and MAC
+/// (empty MAC = let libvirt pick one). Everything else in it stays.
+pub fn set_nic(root: &mut Element, index: usize, model: &str, source: Option<&str>, mac: &str) -> Result<()> {
+    if !mac.is_empty() && !valid_mac(mac) {
+        bail!("“{mac}” isn't a MAC address (like 52:54:00:12:34:56)");
+    }
+    let devs = devices_mut(root);
+    let nic = devs
+        .children
+        .iter_mut()
+        .filter_map(|n| n.as_mut_element())
+        .filter(|e| e.name == "interface")
+        .nth(index)
+        .ok_or_else(|| anyhow!("no network interface #{index}"))?;
+    if !model.is_empty() {
+        child_mut_or_create(nic, "model").attributes.insert("type".into(), model.into());
+    }
+    if let Some(src) = source.filter(|s| !s.is_empty()) {
+        let key = match nic.attributes.get("type").map(|s| s.as_str()) {
+            Some("network") => "network",
+            Some("bridge") => "bridge",
+            _ => bail!("only virtual network and bridge cards can be moved"),
+        };
+        child_mut_or_create(nic, "source").attributes.insert(key.into(), src.into());
+    }
+    if mac.is_empty() {
+        nic.children.retain(|n| n.as_element().is_none_or(|e| e.name != "mac"));
+    } else {
+        child_mut_or_create(nic, "mac").attributes.insert("address".into(), mac.to_lowercase());
+    }
+    Ok(())
+}
+
+/// A mount tag the guest can use: letters, digits, - and _.
+pub fn tag_for(path: &str) -> String {
+    let base = path.trim_end_matches('/').rsplit('/').next().unwrap_or("share");
+    let t: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(36).collect();
+    if t.trim_matches('_').is_empty() { "share".into() } else { t }
+}
+
+/// Share a host folder with the guest over virtiofs. virtiofs needs the
+/// guest's RAM shared with the host, so <memoryBacking> gets
+/// <access mode='shared'/> (and a memfd source unless huge pages are used).
+pub fn add_shared_folder(root: &mut Element, dir: &str, tag: &str, readonly: bool) -> Result<()> {
+    if !dir.starts_with('/') {
+        bail!("the host folder must be a full path like /home/you/Share");
+    }
+    if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        bail!("the mount tag can only use letters, digits, - and _");
+    }
+    if let Some(devs) = root.get_child("devices") {
+        if children(devs, "filesystem").any(|f| child(f, "target").is_some_and(|t| attr(t, "dir") == tag)) {
+            bail!("this VM already has a shared folder tagged “{tag}”");
+        }
+    }
+    {
+        let mb = child_mut_or_create(root, "memoryBacking");
+        let hugepages = mb.get_child("hugepages").is_some();
+        if !hugepages && mb.get_child("source").is_none() {
+            child_mut_or_create(mb, "source").attributes.insert("type".into(), "memfd".into());
+        }
+        child_mut_or_create(mb, "access").attributes.insert("mode".into(), "shared".into());
+    }
+    let ro = if readonly { "<readonly/>" } else { "" };
+    push_device(
+        root,
+        &format!("<filesystem type='mount' accessmode='passthrough'><driver type='virtiofs'/><source dir='{}'/><target dir='{}'/>{ro}</filesystem>", esc(dir), esc(tag)),
+    )
+}
+
 /// PCI passthrough of a host device given as "0000:01:00.0".
 pub fn add_pci_hostdev(root: &mut Element, addr: &str) -> Result<()> {
     let (dom, rest) = addr.split_once(':').ok_or_else(|| anyhow!("bad PCI address {addr}"))?;
@@ -628,6 +739,29 @@ pub fn new_vm_xml(v: &NewVm) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nic_edit_and_shared_folder() {
+        let mut root = parse("<domain type='kvm'><name>x</name><devices><interface type='network'><mac address='52:54:00:aa:bb:cc'/><source network='default'/><model type='e1000e'/><boot order='2'/></interface></devices></domain>").unwrap();
+        set_nic(&mut root, 0, "virtio", Some("lan"), "52:54:00:11:22:33").unwrap();
+        let n = &read(&root).nics[0];
+        assert_eq!((n.model.as_str(), n.source.as_str(), n.mac.as_str()), ("virtio", "lan", "52:54:00:11:22:33"));
+        assert!(to_string(&root).contains("order"), "boot order kept");
+        assert!(set_nic(&mut root, 0, "virtio", None, "01:00:00:00:00:00").is_err(), "multicast MAC");
+        assert!(set_nic(&mut root, 0, "virtio", None, "nope").is_err());
+        set_nic(&mut root, 0, "virtio", None, "").unwrap();
+        assert!(read(&root).nics[0].mac.is_empty());
+        assert!(valid_mac(&random_mac()));
+
+        assert_eq!(tag_for("/home/me/My Share/"), "My_Share");
+        add_shared_folder(&mut root, "/home/me/Share", "Share", true).unwrap();
+        assert!(add_shared_folder(&mut root, "/srv", "Share", false).is_err(), "duplicate tag");
+        assert!(add_shared_folder(&mut root, "rel/path", "x", false).is_err());
+        let c = read(&root);
+        assert_eq!(c.filesystems, vec![SharedFolder { source: "/home/me/Share".into(), tag: "Share".into(), driver: "virtiofs".into(), readonly: true }]);
+        let x = to_string(&root);
+        assert!(x.contains("memfd") && x.contains("shared"), "{x}");
+    }
+
     #[test]
     fn usb_hostdev_xml() {
         let mut root = parse("<domain type='kvm'><name>x</name><devices/></domain>").unwrap();

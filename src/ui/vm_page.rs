@@ -102,7 +102,8 @@ pub struct VmPage {
     g_disks: adw::PreferencesGroup,
     g_nics: adw::PreferencesGroup,
     g_pci: adw::PreferencesGroup,
-    dev_rows: RefCell<Vec<(adw::PreferencesGroup, adw::ActionRow)>>,
+    g_fs: adw::PreferencesGroup,
+    dev_rows: RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>,
 
     g_snaps: adw::PreferencesGroup,
     snap_rows: RefCell<Vec<adw::ActionRow>>,
@@ -264,10 +265,12 @@ impl VmPage {
             .title("Passthrough")
             .description("Host devices handed to the VM: PCI (GPU, NVMe, USB controllers…) and single USB devices (headset, DVD drive, gamepad…)")
             .build();
+        let g_fs = adw::PreferencesGroup::builder().title("Shared folders").build();
         let dev_page = adw::PreferencesPage::new();
         dev_page.add(&g_disks);
         dev_page.add(&g_nics);
         dev_page.add(&g_pci);
+        dev_page.add(&g_fs);
         stack.add_titled_with_icon(&dev_page, Some("devices"), "Devices", "drive-harddisk-symbolic");
 
         // ---------------------------------------------------- snapshots
@@ -351,6 +354,7 @@ impl VmPage {
             g_disks,
             g_nics,
             g_pci,
+            g_fs,
             dev_rows: RefCell::new(Vec::new()),
             g_snaps,
             snap_rows: RefCell::new(Vec::new()),
@@ -721,9 +725,9 @@ impl VmPage {
         );
     }
 
-    fn add_dev_row(&self, g: &adw::PreferencesGroup, row: adw::ActionRow) {
+    fn add_dev_row(&self, g: &adw::PreferencesGroup, row: impl IsA<gtk::Widget>) {
         g.add(&row);
-        self.dev_rows.borrow_mut().push((g.clone(), row));
+        self.dev_rows.borrow_mut().push((g.clone(), row.upcast()));
     }
 
     fn fill_devices(&self, app: &Rc<App>, cfg: &VmConfig) {
@@ -788,26 +792,12 @@ impl VmPage {
         }
         self.g_nics.set_header_suffix(Some(&add_nic));
         for (i, n) in cfg.nics.iter().enumerate() {
-            let what = match n.kind.as_str() {
-                "network" => format!("Virtual network “{}”", n.source),
-                "bridge" => format!("Bridge {}", n.source),
-                "direct" => format!("macvtap on {}", n.source),
-                "user" => "User-mode (slirp/passt)".to_string(),
-                k => format!("{k} {}", n.source),
-            };
-            let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(&what).as_str())
-                .subtitle(glib::markup_escape_text(&format!("{} · {}", if n.model.is_empty() { "default" } else { &n.model }, n.mac)).as_str())
-                .subtitle_selectable(true)
-                .build();
-            row.add_prefix(&super::icons::header("network-wired-symbolic"));
-            row.add_css_class("has-ico");
             let rm = icon_button("user-trash-symbolic", "Remove");
             let app2 = app.clone();
             rm.connect_clicked(move |_| app2.vm.edit(&app2, "Network interface removed", move |r| domxml::remove_device(r, "interface", i)));
-            row.add_suffix(&rm);
-            self.add_dev_row(&self.g_nics, row);
+            self.add_dev_row(&self.g_nics, super::nic_row::build(app, i, n, rm));
         }
+        self.g_nics.set_description(if cfg.nics.is_empty() { Some("No network card. Use + to add one.") } else { Some("Click a card to change its adapter, MAC or fixed IP") });
 
         let add_pci = icon_button("list-add-symbolic", "Pass through a host PCI or USB device");
         {
@@ -847,6 +837,36 @@ impl VmPage {
             "None. Use + to hand a host device (GPU, NVMe, USB controller…) to this VM."
         } else {
             "Host devices handed to this VM"
+        }));
+
+        let add_fs = icon_button("list-add-symbolic", "Share a host folder with this VM");
+        {
+            let app = app.clone();
+            add_fs.connect_clicked(move |_| dialogs::add_shared_folder(&app));
+        }
+        self.g_fs.set_header_suffix(Some(&add_fs));
+        for (i, f) in cfg.filesystems.iter().enumerate() {
+            let mut sub = format!("{} · tag {} · {}", f.source, f.tag, f.driver);
+            if f.readonly {
+                sub.push_str(" · read-only");
+            }
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(f.source.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&f.source)).as_str())
+                .subtitle(glib::markup_escape_text(&sub).as_str())
+                .subtitle_selectable(true)
+                .build();
+            row.add_prefix(&super::icons::header("folder-symbolic"));
+            row.add_css_class("has-ico");
+            let rm = icon_button("user-trash-symbolic", "Stop sharing (the folder itself is kept)");
+            let app2 = app.clone();
+            rm.connect_clicked(move |_| app2.vm.edit(&app2, "Shared folder removed", move |r| domxml::remove_device(r, "filesystem", i)));
+            row.add_suffix(&rm);
+            self.add_dev_row(&self.g_fs, row);
+        }
+        self.g_fs.set_description(Some(if cfg.filesystems.is_empty() {
+            "None. Use + to share a host folder with the guest (virtiofs)."
+        } else {
+            "In Linux guests: sudo mount -t virtiofs TAG /mnt/TAG · in Windows: install WinFsp and the virtio-win VirtIO-FS service"
         }));
     }
 

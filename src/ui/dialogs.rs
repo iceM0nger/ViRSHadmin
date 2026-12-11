@@ -754,3 +754,79 @@ fn add_passthrough_dialog(app: &Rc<App>, pci: Vec<crate::backend::PciDev>, usb: 
     dialog.set_child(Some(&tv));
     dialog.present(Some(&app.window));
 }
+
+// ------------------------------------------------------------------ shared folder
+
+/// virtiofsd ships separately on Arch; libvirt looks for it here.
+fn virtiofsd_installed() -> bool {
+    ["/usr/lib/virtiofsd", "/usr/libexec/virtiofsd", "/usr/bin/virtiofsd"].iter().any(|p| std::path::Path::new(p).exists())
+}
+
+pub fn add_shared_folder(app: &Rc<App>) {
+    let local = is_local(app);
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::builder()
+        .description("The guest sees this host folder live, over virtiofs. The VM's memory is set to shared, which virtiofs needs; it takes effect after a full shut down.")
+        .build();
+    let dir = adw::EntryRow::builder().title(if local { "Host folder" } else { "Folder path on the remote host" }).build();
+    let tag = adw::EntryRow::builder().title("Mount tag (the name the guest uses)").build();
+    let ro = adw::SwitchRow::builder().title("Read-only").subtitle("The guest can read but not change the files").build();
+    if local {
+        let pick = gtk::Button::builder().icon_name("folder-open-symbolic").tooltip_text("Choose a folder").valign(gtk::Align::Center).css_classes(["flat"]).build();
+        let (app2, dir2) = (app.clone(), dir.clone());
+        pick.connect_clicked(move |_| {
+            let fd = gtk::FileDialog::builder().title("Choose a folder to share").modal(true).build();
+            let dir = dir2.clone();
+            fd.select_folder(Some(&app2.window.clone()), gio::Cancellable::NONE, move |res| {
+                if let Some(p) = res.ok().and_then(|f| f.path()) {
+                    dir.set_text(&p.to_string_lossy());
+                }
+            });
+        });
+        dir.add_suffix(&pick);
+    }
+    {
+        // follow the folder name until the tag is edited by hand
+        let tag = tag.clone();
+        let last = Rc::new(std::cell::RefCell::new(String::new()));
+        dir.connect_changed(move |d| {
+            let auto = domxml::tag_for(&d.text());
+            let cur = tag.text().to_string();
+            if cur.is_empty() || cur == *last.borrow() {
+                tag.set_text(&auto);
+                *last.borrow_mut() = auto;
+            }
+        });
+    }
+    for r in [dir.upcast_ref::<gtk::Widget>(), tag.upcast_ref(), ro.upcast_ref()] {
+        g.add(r);
+        r.add_css_class("has-ico");
+    }
+    page.add(&g);
+    if local && !virtiofsd_installed() {
+        let warn = adw::PreferencesGroup::builder()
+            .description("virtiofsd isn't installed on this PC, so the VM won't start with a shared folder. Install it with: pala -S virtiofsd")
+            .build();
+        page.add(&warn);
+    }
+    let guest = adw::PreferencesGroup::builder()
+        .title("In the guest")
+        .description("Linux: sudo mount -t virtiofs TAG /mnt/TAG (or add it to /etc/fstab)\nWindows: install WinFsp and the VirtIO-FS service from the virtio-win ISO; the folder shows up as a drive")
+        .build();
+    page.add(&guest);
+    let (d, ok) = form(app, "Share a folder", "Share", &page);
+    let app = app.clone();
+    ok.connect_clicked(move |_| {
+        let p = dir.text().trim().trim_end_matches('/').to_string();
+        let t = tag.text().trim().to_string();
+        if p.is_empty() {
+            return app.toast("Choose the folder to share");
+        }
+        if local && !std::path::Path::new(&p).is_dir() {
+            return app.toast(&format!("{p} isn't a folder on this PC"));
+        }
+        let readonly = ro.is_active();
+        d.close();
+        app.vm.edit(&app, "Folder shared · mount it in the guest with its tag", move |r| domxml::add_shared_folder(r, &p, &t, readonly));
+    });
+}

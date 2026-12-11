@@ -6,6 +6,7 @@ pub mod graph;
 pub mod hooks_view;
 pub mod icons;
 pub mod info;
+pub mod nic_row;
 pub mod settings;
 pub mod stats;
 #[cfg(target_os = "linux")]
