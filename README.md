@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.7-7c3aed" alt="version">
+  <img src="https://img.shields.io/badge/version-0.1.8-7c3aed" alt="version">
   <img src="https://img.shields.io/badge/license-MIT-22c55e" alt="license">
   <img src="https://img.shields.io/badge/GTK4-libadwaita-4a86cf" alt="GTK4 + libadwaita">
   <img src="https://img.shields.io/badge/made%20with-Rust-b7410e" alt="Rust">
@@ -24,6 +24,7 @@ manage your VMs from a phone or another PC.
 - Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI
 - **Live graphs** of this PC on the Info tab: per-core load grouped by CCD (3D V-Cache marked) with temperatures and clocks, CPU, power (watts), memory, network, disks, temperatures, every GPU (NVIDIA via nvidia-smi: load, VRAM, watts, clocks, fan), every monitor (model, modes, refresh range, size), and every network interface with its addresses, the internet-facing one and your public IP marked
 - **Info** tab with everything about the host: board, CPU and its core groups (3D V-Cache CCD on X3D), RAM modules, huge pages, IOMMU/vfio, UEFI/Secure Boot/TPM support, pools and networks, with Copy as text
+- **Overview** of each VM in plain words: CPU pinning with the CCD it lands on, memory backing, UEFI/Secure Boot/TPM, Hyper-V options, every disk with its size and cache mode, NICs, passed-through PCI/USB devices by name with the host driver they're on, and the rest of the devices, with Copy as text
 - VM list with live state, CPU % and memory, refreshed every 2 s
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card

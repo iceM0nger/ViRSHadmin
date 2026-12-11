@@ -4,7 +4,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.8] - 2026-12-11
 
 ### Added
 - **Overview tab: everything about the VM**, in plain words, under the live Status rows, with a copy button for forum posts:
@@ -158,6 +158,7 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
+[0.1.8]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.8
 [0.1.7]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.7
 [0.1.6]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.6
 [0.1.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.5
