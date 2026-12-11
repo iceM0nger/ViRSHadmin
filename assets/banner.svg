@@ -1,0 +1,143 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d0b26"/>
+      <stop offset="0.55" stop-color="#1e1650"/>
+      <stop offset="1" stop-color="#2a0f45"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7c3aed" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2563eb" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#2563eb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#ffffff" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <!-- icon gradients -->
+    <linearGradient id="ibg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b5cf0"/>
+      <stop offset="0.55" stop-color="#7c3aed"/>
+      <stop offset="1" stop-color="#a21caf"/>
+    </linearGradient>
+    <linearGradient id="ishine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="icard" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e8e6ff"/>
+    </linearGradient>
+    <linearGradient id="iscreen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e1b4b"/>
+      <stop offset="1" stop-color="#312e81"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="ishadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#1e1b4b" flood-opacity="0.35"/>
+    </filter>
+    <clipPath id="card"><rect width="1280" height="360" rx="24"/></clipPath>
+  </defs>
+
+  <g clip-path="url(#card)">
+    <rect width="1280" height="360" fill="url(#sky)"/>
+    <rect width="1280" height="360" fill="url(#grid)"/>
+    <circle cx="180" cy="60" r="260" fill="url(#glowA)"/>
+    <circle cx="1080" cy="330" r="300" fill="url(#glowB)"/>
+    <circle cx="760" cy="-40" r="200" fill="url(#glowA)" opacity="0.6"/>
+
+    <!-- app icon -->
+    <g transform="translate(64 96) scale(1.3)" filter="url(#soft)">
+      <rect x="8" y="12" width="112" height="108" rx="26" fill="#3b0764"/>
+      <rect x="8" y="8" width="112" height="106" rx="26" fill="url(#ibg)"/>
+      <rect x="8" y="8" width="112" height="106" rx="26" fill="url(#ishine)"/>
+      <rect x="42" y="22" width="62" height="44" rx="8" fill="#fff" fill-opacity="0.22"/>
+      <rect x="33" y="31" width="62" height="44" rx="8" fill="#fff" fill-opacity="0.40"/>
+      <rect x="22" y="40" width="70" height="54" rx="9" fill="url(#icard)" filter="url(#ishadow)"/>
+      <circle cx="31" cy="48.5" r="2.6" fill="#ef4444"/>
+      <circle cx="39" cy="48.5" r="2.6" fill="#f59e0b"/>
+      <circle cx="47" cy="48.5" r="2.6" fill="#22c55e"/>
+      <rect x="28" y="55" width="58" height="33" rx="5" fill="url(#iscreen)"/>
+      <path d="M35 64 l7 5 -7 5" fill="none" stroke="#a5b4fc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="45" y="72" width="11" height="3" rx="1.5" fill="#a5b4fc"/>
+      <circle cx="94" cy="88" r="16" fill="#22c55e" filter="url(#ishadow)"/>
+      <circle cx="94" cy="88" r="16" fill="none" stroke="#fff" stroke-opacity="0.9" stroke-width="3"/>
+      <path d="M90 81 L101 88 L90 95 Z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>
+    </g>
+
+    <!-- title block -->
+    <g font-family="Inter, Cantarell, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
+      <text x="260" y="160" font-size="76" font-weight="800" fill="url(#title)" letter-spacing="-1.5">ViRSH<tspan fill="#a78bfa" font-weight="600">admin</tspan></text>
+      <text x="263" y="204" font-size="24" fill="#d4d0f5" fill-opacity="0.92">libvirt &amp; KVM virtual machines, without the XML</text>
+
+      <!-- chips -->
+      <g font-size="15" font-weight="600" fill="#ede9fe">
+        <rect x="263" y="232" width="78" height="32" rx="16" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16"/>
+        <text x="302" y="253" text-anchor="middle">GTK4</text>
+        <rect x="351" y="232" width="106" height="32" rx="16" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16"/>
+        <text x="404" y="253" text-anchor="middle">libadwaita</text>
+        <rect x="467" y="232" width="70" height="32" rx="16" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16"/>
+        <text x="502" y="253" text-anchor="middle">Rust</text>
+        <rect x="547" y="232" width="122" height="32" rx="16" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.16"/>
+        <text x="608" y="253" text-anchor="middle">KVM · QEMU</text>
+        <rect x="679" y="232" width="142" height="32" rx="16" fill="#22c55e" fill-opacity="0.16" stroke="#22c55e" stroke-opacity="0.5"/>
+        <text x="750" y="253" text-anchor="middle" fill="#86efac">PCI passthrough</text>
+      </g>
+    </g>
+
+    <!-- mini app window -->
+    <g transform="translate(880 58) rotate(-4)" filter="url(#soft)" font-family="Inter, Cantarell, 'Segoe UI', Roboto, Arial, sans-serif">
+      <rect width="330" height="232" rx="14" fill="#242424" fill-opacity="0.82" stroke="#ffffff" stroke-opacity="0.14"/>
+      <!-- sidebar -->
+      <path d="M0 14 a14 14 0 0 1 14 -14 H110 V232 H14 a14 14 0 0 1 -14 -14 Z" fill="#303030" fill-opacity="0.75"/>
+      <rect x="8" y="12" width="96" height="18" rx="6" fill="#ffffff" fill-opacity="0.08"/>
+      <text x="56" y="24.5" font-size="9" fill="#cfcfcf" text-anchor="middle">qemu:///system ▾</text>
+      <rect x="8" y="40" width="94" height="34" rx="7" fill="#ffffff" fill-opacity="0.10"/>
+      <circle cx="19" cy="57" r="4" fill="#22c55e"/>
+      <text x="29" y="54" font-size="11" font-weight="700" fill="#fff">win11</text>
+      <text x="29" y="67" font-size="8.5" fill="#a3a3a3">Running · 37% CPU</text>
+      <circle cx="19" cy="91" r="4" fill="#f59e0b"/>
+      <text x="29" y="88" font-size="11" font-weight="700" fill="#e5e5e5">arch-dev</text>
+      <text x="29" y="101" font-size="8.5" fill="#a3a3a3">Paused</text>
+      <circle cx="19" cy="125" r="4" fill="#737373"/>
+      <text x="29" y="122" font-size="11" font-weight="700" fill="#e5e5e5">macOS</text>
+      <text x="29" y="135" font-size="8.5" fill="#a3a3a3">Shut off</text>
+      <circle cx="19" cy="159" r="4" fill="#22c55e"/>
+      <text x="29" y="156" font-size="11" font-weight="700" fill="#e5e5e5">truenas</text>
+      <text x="29" y="169" font-size="8.5" fill="#a3a3a3">Running · 4% CPU</text>
+      <!-- header -->
+      <rect x="122" y="12" width="44" height="16" rx="8" fill="#22c55e" fill-opacity="0.2"/>
+      <text x="144" y="23.5" font-size="8.5" font-weight="700" fill="#4ade80" text-anchor="middle">Running</text>
+      <text x="178" y="24" font-size="9" fill="#d4d4d4">Overview  <tspan font-weight="700" fill="#fff">Hardware</tspan>  Devices</text>
+      <!-- form card -->
+      <rect x="122" y="40" width="196" height="150" rx="9" fill="#ffffff" fill-opacity="0.07"/>
+      <g font-size="9.5" fill="#e5e5e5">
+        <text x="132" y="60">vCPUs</text>
+        <text x="290" y="60" text-anchor="end" fill="#fff" font-weight="700">16</text>
+        <circle cx="305" cy="57" r="6" fill="#ffffff" fill-opacity="0.12"/>
+        <line x1="122" y1="70" x2="318" y2="70" stroke="#fff" stroke-opacity="0.08"/>
+        <text x="132" y="89">CPU model</text>
+        <text x="308" y="89" text-anchor="end" fill="#c4b5fd">host-passthrough ▾</text>
+        <line x1="122" y1="99" x2="318" y2="99" stroke="#fff" stroke-opacity="0.08"/>
+        <text x="132" y="118">Memory (GiB)</text>
+        <text x="308" y="118" text-anchor="end" fill="#fff" font-weight="700">32.0</text>
+        <line x1="122" y1="128" x2="318" y2="128" stroke="#fff" stroke-opacity="0.08"/>
+        <text x="132" y="147">GPU passthrough</text>
+        <text x="308" y="147" text-anchor="end" fill="#86efac">0000:01:00.0</text>
+        <line x1="122" y1="157" x2="318" y2="157" stroke="#fff" stroke-opacity="0.08"/>
+        <text x="132" y="176">Firmware</text>
+        <text x="308" y="176" text-anchor="end" fill="#d4d4d4">UEFI + Secure Boot</text>
+      </g>
+      <rect x="260" y="200" width="58" height="20" rx="7" fill="#7c3aed"/>
+      <text x="289" y="213.5" font-size="9.5" font-weight="700" fill="#fff" text-anchor="middle">Apply</text>
+    </g>
+  </g>
+</svg>

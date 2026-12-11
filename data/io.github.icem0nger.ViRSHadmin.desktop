@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=ViRSHadmin
+GenericName=Virtual Machine Manager
+Comment=Manage libvirt / KVM virtual machines without editing XML
+Exec=virshadmin
+Icon=io.github.icem0nger.ViRSHadmin
+Terminal=false
+Categories=System;Emulator;GTK;
+Keywords=virsh;libvirt;kvm;qemu;vm;virtual;machine;passthrough;
+StartupNotify=true
+StartupWMClass=virshadmin
+SingleMainWindow=true

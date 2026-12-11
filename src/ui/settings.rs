@@ -14,6 +14,27 @@ pub const X11_CLASS: &str = "virshadmin";
 
 pub const MIN_OPACITY: f64 = 0.30;
 
+const ICON_SVG: &[u8] = include_bytes!("../../data/icons/io.github.icem0nger.ViRSHadmin.svg");
+
+/// Make the app icon available even when ViRSHadmin isn't installed (cargo run):
+/// drop the embedded SVG into a cache dir and add it to the icon theme search path.
+pub fn register_icon() {
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let theme = gtk::IconTheme::for_display(&display);
+    if !theme.has_icon(APP_ID) {
+        let dir = std::env::temp_dir().join(format!("virshadmin-icons-{}", whoami_uid()));
+        let file = dir.join(format!("{APP_ID}.svg"));
+        if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&file, ICON_SVG).is_ok() {
+            theme.add_search_path(&dir);
+        }
+    }
+    gtk::Window::set_default_icon_name(APP_ID);
+}
+
+fn whoami_uid() -> String {
+    std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m).to_string()).unwrap_or_default()
+}
+
 thread_local! {
     static OPACITY_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
 }

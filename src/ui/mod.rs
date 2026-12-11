@@ -342,6 +342,8 @@ pub fn fmt_bytes(b: u64) -> String {
 }
 
 pub fn build(application: &adw::Application) {
+    // before any window exists, so every window picks the icon up
+    settings::register_icon();
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
     gtk::style_context_add_provider_for_display(
@@ -540,9 +542,11 @@ pub fn build(application: &adw::Application) {
         Box::new(|app| {
             let d = adw::AboutDialog::builder()
                 .application_name("ViRSHadmin")
-                .application_icon("computer-symbolic")
+                .application_icon(settings::APP_ID)
                 .version(env!("CARGO_PKG_VERSION"))
                 .comments("libvirt VM manager without the XML pain")
+                .website("https://github.com/iceM0nger/ViRSHadmin")
+                .issue_url("https://github.com/iceM0nger/ViRSHadmin/issues")
                 .license_type(gtk::License::MitX11)
                 .build();
             d.present(Some(&app.window));

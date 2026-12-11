@@ -1,6 +1,15 @@
-# ViRSHadmin
+<p align="center">
+  <img src="assets/banner.svg" alt="ViRSHadmin — libvirt &amp; KVM virtual machines, without the XML" width="100%">
+</p>
 
-![version](https://img.shields.io/badge/version-0.0.2-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.0.2-7c3aed" alt="version">
+  <img src="https://img.shields.io/badge/license-MIT-22c55e" alt="license">
+  <img src="https://img.shields.io/badge/GTK4-libadwaita-4a86cf" alt="GTK4 + libadwaita">
+  <img src="https://img.shields.io/badge/made%20with-Rust-b7410e" alt="Rust">
+</p>
+
+# ViRSHadmin
 
 ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have to touch domain XML.
 (It's still there in the **XML** tab, for when you want it.)
@@ -31,9 +40,13 @@ Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…5` t
 ## Build (Arch)
 ```bash
 pala -S --needed gtk4 libadwaita libvirt rust pkgconf virt-viewer
-cargo build --release
-./target/release/virshadmin
+./install.sh            # builds, then installs to ~/.local (binary, launcher entry, icon)
 ```
+System-wide instead: `sudo ./install.sh --system` (to `/usr/local`). Remove with `./install.sh --uninstall`.
+After installing, ViRSHadmin shows up in your app launcher with its own icon, and the taskbar
+matches the window to it (`io.github.icem0nger.ViRSHadmin.desktop`).
+
+Just running it: `cargo run --release`
 Your user needs to be in the `libvirt` group for `qemu:///system`.
 
 Try it without real VMs: `VIRSHADMIN_URI=test:///default cargo run`

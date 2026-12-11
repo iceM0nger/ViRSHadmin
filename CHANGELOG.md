@@ -4,6 +4,15 @@ All notable changes to ViRSHadmin are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- App icon (`data/icons/io.github.icem0nger.ViRSHadmin.svg`), also used for the window and the About dialog; it's built into the binary so it shows even when ViRSHadmin isn't installed
+- `.desktop` launcher entry named after the app id, so taskbars on Wayland and X11 match the window to it
+- `install.sh`: per-user (`~/.local`) or `--system` install of the binary, launcher entry and icon, plus `--uninstall`
+- README banner
+- About dialog links to the website and issue tracker
+
 ## [0.0.2] - 2026-12-11
 
 ### Added
