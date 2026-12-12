@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-12-12
+
 ### Added
 
 - **Proxmox servers get the real Info tab**: the same live Cores, Processor, Power, Memory, Temperatures, Network, Disks and interface cards as this PC, read over SSH once a second, and the same facts (system, motherboard, BIOS, CPU, RAM sticks, virtualization, vfio devices) plus Proxmox storage, every disk with SMART health, SSD life left and what uses it (passed to which VM, LVM, mounts), every guest's disks with their options, and the network setup
@@ -298,7 +300,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.29
 [0.1.28]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.28
 [0.1.27]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.27
 [0.1.26]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.26
