@@ -13,6 +13,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 - **Change Proxmox guest hardware**: the Hardware tab is editable with Apply / Revert — name or host name, notes, tags, start with the server, sockets, cores, CPU model (keeping extra CPU flags), memory, ballooning, swap for containers, boot device, display and the QEMU guest agent. Apply lists every change and asks first; it's saved with the config's digest, so a change made meanwhile in the web UI is never overwritten. Changes waiting for a guest restart show in a banner
 - **Change Proxmox guest devices**: swap or eject the ISO in a CD/DVD drive, add or remove drives; grow disks and change their cache, discard, SSD, IO thread and backup options; add a disk on any storage or detach one (it's kept as an "Unused disk"); grow, add and detach container mount points; edit, add and remove network cards (model, bridge, VLAN, firewall, connected, container IP and gateway). Removing anything asks first
 - **Proxmox guest snapshots**: take one (optionally with the RAM of a running VM), roll back (optionally starting the VM after), delete, and change its description. The Snapshots tab shows them as a tree with "you are here"
+- **Proxmox guest backups**: a Backups tab with every backup of the guest on every backup storage and the backup jobs that include it; back up now (storage, mode, compression, notes, protect), restore as a new guest or over the guest (when it's off, asking twice), protect / unprotect and delete
 
 ### Fixed
 

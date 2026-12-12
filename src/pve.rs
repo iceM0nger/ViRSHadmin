@@ -724,6 +724,17 @@ mod tests {
         crate::platform::ssh_env();
         let uri = std::env::var("VIRSHADMIN_PVE_TEST").expect("set VIRSHADMIN_PVE_TEST");
         let (p, v) = Pve::open(&uri).unwrap();
+        if std::env::var("VIRSHADMIN_PVE_BACKUPS").is_ok() {
+            for g in p.cluster().unwrap().guests {
+                let b = p.backups(&g).unwrap();
+                println!("{} {} stores {:?} backups {} jobs {}", g.kind.short(), g.vmid, b.stores, b.list.len(), b.jobs.len());
+                for x in &b.list {
+                    println!("   {} {} {} prot={} [{}]", x.volid, x.size, x.ctime, x.protected, x.notes);
+                }
+            }
+            println!("next id {}", p.next_id().unwrap());
+            return;
+        }
         if std::env::var("VIRSHADMIN_PVE_GUESTS").is_ok() {
             for g in p.cluster().unwrap().guests {
                 let d = p.guest_details(&g).unwrap();

@@ -145,6 +145,14 @@ What you get:
       saved RAM you can have it started afterwards.
     - **Delete** (asks first) and **change the description**.
     They're Proxmox tasks (`pvesh create …/snapshot`), and ViRSHadmin waits for them to finish.
+  - **Backups**: every backup of the guest on every backup storage (date, size, storage, notes,
+    protected), and the scheduled backup jobs that include it:
+    - **Back up now**: storage, mode (snapshot keeps it running, suspend, stop), compression
+      (ZSTD, GZIP, LZO, none), notes (`{{guestname}}` works) and protect. It's `vzdump`, the same
+      as the web UI's Backup now.
+    - **Restore**: **as new** (the next free ID, new MAC addresses, left shut off; the original
+      stays) or **replace** the guest (only when it's shut off, and asks a second time).
+    - **Protect / unprotect** and **delete** (asks first; protected backups can't be deleted).
   - **Stats**: live CPU, memory, network and disk I/O graphs.
   - **Config**: the guest's Proxmox config file.
 - **Power**: Start, Shut down, Reboot, Pause / Resume, Reset (VMs) and Force stop. Everything but
@@ -161,8 +169,8 @@ What you get:
   Alacritty, kitty, foot, WezTerm or xterm.
 
 Under the hood it's `pvesh get … --output-format json` over one shared SSH connection. Proxmox
-connections work in the desktop window; the built-in web UI doesn't serve them yet. Backups
-for Proxmox guests are coming.
+connections work in the desktop window; the built-in web UI doesn't serve them yet. Creating
+new guests and backup jobs is still done in the web UI.
 
 ## Disks view
 

@@ -55,6 +55,7 @@ pub struct PvePage {
     dev_page: adw::PreferencesPage,
     dev_groups: RefCell<Vec<adw::PreferencesGroup>>,
     snap_page: adw::PreferencesPage,
+    pub(super) bk: super::pve_backups::BkView,
     snap_groups: RefCell<Vec<adw::PreferencesGroup>>,
     cpu: Graph,
     mem: Graph,
@@ -186,6 +187,8 @@ impl PvePage {
         stack.add_titled_with_icon(&dev_page, Some("devices"), "Devices", "drive-harddisk-symbolic");
         let snap_page = page();
         stack.add_titled_with_icon(&snap_page, Some("snapshots"), "Snapshots", "camera-photo-symbolic");
+        let bk = super::pve_backups::BkView::new();
+        stack.add_titled_with_icon(&bk.page, Some("backups"), "Backups", "document-save-symbolic");
 
         // Stats
         let cpu = Graph::new("CPU", "processor-symbolic", Scale::Fixed(100.0));
@@ -246,6 +249,7 @@ impl PvePage {
             dev_page,
             dev_groups: RefCell::default(),
             snap_page,
+            bk,
             snap_groups: RefCell::default(),
             cpu,
             mem,
@@ -433,6 +437,7 @@ impl PvePage {
 
     fn load(&self, app: &Rc<App>, g: Guest) {
         let Some(p) = app.pve.borrow().clone() else { return };
+        super::pve_backups::load(app, &g);
         let g2 = g.clone();
         run(app, p, move |p| p.guest_details(&g2), move |app, r| {
             let page = &app.pve_page;

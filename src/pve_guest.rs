@@ -379,6 +379,153 @@ pub fn snap_command(node: &str, ct: bool, vmid: u32, act: &SnapAct) -> Result<St
     })
 }
 
+/// A backup file of a guest (vzdump).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Backup {
+    /// "local:backup/vzdump-qemu-102-2026_12_12-09_30_00.vma.zst"
+    pub volid: String,
+    pub storage: String,
+    pub size: u64,
+    pub ctime: i64,
+    pub notes: String,
+    pub protected: bool,
+    pub format: String,
+}
+
+/// A scheduled backup job that covers the guest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BackupJob {
+    pub schedule: String,
+    pub storage: String,
+    pub mode: String,
+    pub enabled: bool,
+    pub comment: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Backups {
+    pub list: Vec<Backup>,
+    /// storages that hold backups
+    pub stores: Vec<String>,
+    pub jobs: Vec<BackupJob>,
+}
+
+/// A volume id we are willing to put in a command: "store:path" without odd characters.
+pub fn volid_ok(v: &str) -> bool {
+    let Some((st, path)) = v.split_once(':') else { return false };
+    !st.is_empty()
+        && !path.is_empty()
+        && !v.contains("..")
+        && st.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || "-_./+".contains(c))
+}
+
+fn store_ok(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+pub fn parse_backups(out: &str, vmid: u32) -> Backups {
+    let mut b = Backups::default();
+    for l in section(out, "list").lines() {
+        let Some((st, json)) = l.split_once('\t') else { continue };
+        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(json.trim()) {
+            if !b.stores.iter().any(|x| x == st) {
+                b.stores.push(st.to_string());
+            }
+            for x in a {
+                if x["vmid"].as_u64() != Some(vmid as u64) {
+                    continue;
+                }
+                b.list.push(Backup {
+                    volid: x["volid"].as_str().unwrap_or("").into(),
+                    storage: st.to_string(),
+                    size: x["size"].as_u64().unwrap_or(0),
+                    ctime: x["ctime"].as_i64().unwrap_or(0),
+                    notes: x["notes"].as_str().unwrap_or("").into(),
+                    protected: x["protected"].as_u64() == Some(1) || x["protected"].as_bool() == Some(true),
+                    format: x["format"].as_str().unwrap_or("").into(),
+                });
+            }
+        } else if !st.is_empty() && json.trim() == "[]" && !b.stores.iter().any(|x| x == st) {
+            b.stores.push(st.to_string());
+        }
+    }
+    b.list.retain(|x| !x.volid.is_empty());
+    b.list.sort_by(|a, c| c.ctime.cmp(&a.ctime));
+    if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(section(out, "jobs").trim()) {
+        for j in a {
+            let ids = j["vmid"].as_str().unwrap_or("");
+            let all = j["all"].as_u64() == Some(1) || j["all"].as_bool() == Some(true);
+            let excluded = j["exclude"].as_str().unwrap_or("").split(',').any(|x| x.trim() == vmid.to_string());
+            let listed = ids.split(',').any(|x| x.trim() == vmid.to_string());
+            if (all && !excluded) || listed {
+                b.jobs.push(BackupJob {
+                    schedule: j["schedule"].as_str().or(j["starttime"].as_str()).unwrap_or("").into(),
+                    storage: j["storage"].as_str().unwrap_or("").into(),
+                    mode: j["mode"].as_str().unwrap_or("snapshot").into(),
+                    enabled: j["enabled"].as_u64() != Some(0),
+                    comment: j["comment"].as_str().unwrap_or("").into(),
+                });
+            }
+        }
+    }
+    b
+}
+
+/// `vzdump` of one guest to a storage.
+pub fn backup_command(node: &str, vmid: u32, storage: &str, mode: &str, compress: &str, notes: &str, protected: bool) -> Result<String> {
+    check_node(node)?;
+    if !store_ok(storage) || !["snapshot", "suspend", "stop"].contains(&mode) || !["0", "zstd", "gzip", "lzo"].contains(&compress) {
+        anyhow::bail!("odd backup settings");
+    }
+    if notes.contains(['\0', '\n', '\r']) {
+        anyhow::bail!("notes: one line please");
+    }
+    let mut c = format!("pvesh create /nodes/{node}/vzdump --vmid {vmid} --storage {storage} --mode {mode} --compress {compress} --remove 0");
+    if !notes.is_empty() {
+        c.push_str(&format!(" --notes-template {}", quote(notes)));
+    }
+    if protected {
+        c.push_str(" --protected 1");
+    }
+    Ok(c)
+}
+
+/// Restore a backup into `target` (a new ID, or the guest itself with `force`).
+pub fn restore_command(node: &str, ct: bool, target: u32, volid: &str, force: bool) -> Result<String> {
+    check_node(node)?;
+    if !volid_ok(volid) || target < 100 {
+        anyhow::bail!("odd backup");
+    }
+    let mut c = if ct {
+        format!("pvesh create /nodes/{node}/lxc --vmid {target} --ostemplate {} --restore 1", quote(volid))
+    } else {
+        format!("pvesh create /nodes/{node}/qemu --vmid {target} --archive {}", quote(volid))
+    };
+    if force {
+        c.push_str(" --force 1");
+    } else {
+        // a copy next to the original: new MAC addresses
+        c.push_str(" --unique 1");
+    }
+    Ok(c)
+}
+
+pub fn backup_volume_command(node: &str, volid: &str, act: &str) -> Result<String> {
+    check_node(node)?;
+    if !volid_ok(volid) {
+        anyhow::bail!("odd backup");
+    }
+    let st = volid.split(':').next().unwrap_or("");
+    let path = format!("/nodes/{node}/storage/{st}/content/{volid}");
+    Ok(match act {
+        "delete" => format!("pvesh delete {path}"),
+        "protect" => format!("pvesh set {path} --protected 1"),
+        "unprotect" => format!("pvesh set {path} --protected 0"),
+        _ => anyhow::bail!("odd action"),
+    })
+}
+
 /// 'value' for the remote shell.
 pub fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
@@ -513,6 +660,33 @@ impl Pve {
     pub fn guest_snapshot(&self, g: &Guest, act: &SnapAct) -> Result<String> {
         let cmd = snap_command(&g.node, g.kind == Kind::Ct, g.vmid, act)?;
         Ok(self.sh(&format!("{cmd} 2>&1"))?.trim().to_string())
+    }
+
+    /// This guest's backups on every storage, the storages and the jobs.
+    pub fn backups(&self, g: &Guest) -> Result<Backups> {
+        check_node(&g.node)?;
+        let n = &g.node;
+        let out = self.sh(&format!(
+            "echo @@list; for s in $(pvesh get /nodes/{n}/storage --content backup --enabled 1 --output-format json 2>/dev/null | grep -o '\"storage\":\"[^\"]*\"' | cut -d'\"' -f4); do \
+             printf '%s\\t' \"$s\"; pvesh get /nodes/{n}/storage/$s/content --content backup --vmid {} --output-format json 2>/dev/null | tr -d '\\n'; echo; done; \
+             echo @@jobs; pvesh get /cluster/backup --output-format json 2>/dev/null; echo; echo @@end",
+            g.vmid
+        ))?;
+        Ok(parse_backups(&out, g.vmid))
+    }
+
+    /// Run a backup / restore / volume command and wait for it.
+    pub fn run_task(&self, cmd: &str) -> Result<String> {
+        let out = self.sh(&format!("{cmd} 2>&1; echo \"@@rc=$?\""))?;
+        let (text, rc) = out.rsplit_once("@@rc=").unwrap_or((&out, "0"));
+        if rc.trim() != "0" {
+            anyhow::bail!("{}", text.trim().lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
+        }
+        Ok(text.trim().to_string())
+    }
+
+    pub fn next_id(&self) -> Result<u32> {
+        Ok(self.sh("pvesh get /cluster/nextid")?.trim().trim_matches('"').parse()?)
     }
 
     /// Change devices: the config change (with the digest), then any disk growth.
@@ -834,6 +1008,28 @@ mod tests {
         assert_eq!(t(SnapAct::Describe("s1".into(), "x".into()), false), "pvesh set /nodes/pve/qemu/100/snapshot/s1/config --description 'x'");
         assert!(snap_command("pve", false, 1, &SnapAct::Delete("../x".into())).is_err());
         assert!(snap_command("pve", false, 1, &SnapAct::Take("ok".into(), "a\nb".into(), false)).is_err());
+    }
+
+    #[test]
+    fn backups() {
+        assert!(volid_ok("iSo:backup/vzdump-qemu-102-2026_12_12-09_30_00.vma.zst"));
+        assert!(!volid_ok("iSo:backup/../x") && !volid_ok("x") && !volid_ok("a:b c") && !volid_ok("a:b;rm"));
+        assert_eq!(
+            backup_command("pve", 102, "iSo", "snapshot", "zstd", "{{guestname}} it's", true).unwrap(),
+            "pvesh create /nodes/pve/vzdump --vmid 102 --storage iSo --mode snapshot --compress zstd --remove 0 --notes-template '{{guestname}} it'\\''s' --protected 1"
+        );
+        assert!(backup_command("pve", 1, "a;b", "snapshot", "zstd", "", false).is_err());
+        assert_eq!(restore_command("pve", false, 105, "l:backup/a.vma.zst", false).unwrap(), "pvesh create /nodes/pve/qemu --vmid 105 --archive 'l:backup/a.vma.zst' --unique 1");
+        assert_eq!(restore_command("pve", true, 201, "l:backup/a.tar.zst", true).unwrap(), "pvesh create /nodes/pve/lxc --vmid 201 --ostemplate 'l:backup/a.tar.zst' --restore 1 --force 1");
+        assert_eq!(backup_volume_command("pve", "iSo:backup/a.vma", "delete").unwrap(), "pvesh delete /nodes/pve/storage/iSo/content/iSo:backup/a.vma");
+        let out = "@@list\niSo\t[{\"volid\":\"iSo:backup/a.vma.zst\",\"vmid\":102,\"ctime\":5,\"size\":10,\"protected\":1},{\"volid\":\"iSo:backup/b.vma.zst\",\"vmid\":103,\"ctime\":6}]\nlocal\t[]\n@@jobs\n[{\"all\":1,\"exclude\":\"103\",\"schedule\":\"sun 01:00\",\"storage\":\"iSo\"},{\"vmid\":\"100,102\",\"schedule\":\"daily\",\"enabled\":0}]\n@@end\n";
+        let b = parse_backups(out, 102);
+        assert_eq!(b.list.len(), 1);
+        assert!(b.list[0].protected);
+        assert_eq!(b.stores, vec!["iSo".to_string(), "local".to_string()]);
+        assert_eq!(b.jobs.len(), 2);
+        assert!(!b.jobs[1].enabled);
+        assert_eq!(parse_backups(out, 103).jobs.len(), 0);
     }
 
     #[test]
