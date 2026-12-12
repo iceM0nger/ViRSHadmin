@@ -13,6 +13,7 @@ use gtk::{gio, glib};
 
 use super::App;
 use super::pve_devices as devices;
+use super::pve_snapshots as snaps;
 use super::graph::{self, Graph, Scale};
 use crate::backend::VmState;
 use crate::hoststats::Ring;
@@ -573,16 +574,31 @@ impl PvePage {
         for gr in self.snap_groups.borrow_mut().drain(..) {
             self.snap_page.remove(&gr);
         }
-        let gs = adw::PreferencesGroup::builder().title("Snapshots").description(if c.snaps.is_empty() { "No snapshots yet" } else { "" }).build();
+        let gs = adw::PreferencesGroup::builder()
+            .title("Snapshots")
+            .description(if c.snaps.is_empty() { "No snapshots yet" } else { "Newer ones sit under the one they came from" })
+            .build();
+        gs.set_header_suffix(Some(&btn("camera-photo-symbolic", "Take a snapshot", Rc::new(|app| snaps::take(app)))));
         let current = c.get("parent");
-        for s in c.snaps.iter().rev() {
-            let when = glib::DateTime::from_unix_local(s.time).and_then(|d| d.format("%Y-%m-%d %H:%M")).map(|g| g.to_string()).unwrap_or_default();
-            let mut sub = format!("{when} · {}", if s.vmstate { "with RAM" } else { "disks only" });
+        for (s, depth) in snaps::tree(c) {
+            let mut sub = format!("{} · {}", snaps::when(s.time), if s.vmstate { "with RAM" } else { "disks only" });
             if !s.description.is_empty() {
-                sub += &format!(" · {}", s.description);
+                sub += &format!("\n{}", s.description);
             }
-            let t = if s.name == current { format!("{} (current)", s.name) } else { s.name.clone() };
-            gs.add(&dev_row(super::icons::header("camera-photo-symbolic"), &t, &sub));
+            let title = format!("{}{}", "    ".repeat(depth.min(8)), s.name);
+            let row = dev_row(super::icons::header("camera-photo-symbolic"), &title, &sub);
+            if s.name == current {
+                row.add_suffix(&gtk::Label::builder().label("you are here").css_classes(["pill", "state-running"]).valign(gtk::Align::Center).build());
+            }
+            for (icon, tip, which) in [("edit-undo-symbolic", "Roll back to this snapshot", 0), ("document-edit-symbolic", "Change the description", 1), ("user-trash-symbolic", "Delete this snapshot", 2)] {
+                let n = s.name.clone();
+                row.add_suffix(&btn(icon, tip, Rc::new(move |app| match which {
+                    0 => snaps::rollback(app, &n),
+                    1 => snaps::describe(app, &n),
+                    _ => snaps::delete(app, &n),
+                })));
+            }
+            gs.add(&row);
         }
         self.snap_page.add(&gs);
         self.snap_groups.borrow_mut().push(gs);

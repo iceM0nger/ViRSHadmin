@@ -137,7 +137,14 @@ What you get:
     Everything is saved with the config's digest like the Hardware tab, and removing anything asks
     first. Passthrough devices and deleting "Unused" disks (which destroys their data) stay in the
     web UI.
-  - **Snapshots**: read-only for now, change them in the Proxmox web UI.
+  - **Snapshots** as a tree (newer ones under the one they came from), with "you are here" on
+    the one the guest runs from:
+    - **Take** (camera button): name, description, and for a running VM optionally **with the
+      RAM**, so rolling back resumes it right where it was.
+    - **Roll back**: says what's lost and that a running guest is stopped first; for VMs without
+      saved RAM you can have it started afterwards.
+    - **Delete** (asks first) and **change the description**.
+    They're Proxmox tasks (`pvesh create …/snapshot`), and ViRSHadmin waits for them to finish.
   - **Stats**: live CPU, memory, network and disk I/O graphs.
   - **Config**: the guest's Proxmox config file.
 - **Power**: Start, Shut down, Reboot, Pause / Resume, Reset (VMs) and Force stop. Everything but
@@ -154,8 +161,8 @@ What you get:
   Alacritty, kitty, foot, WezTerm or xterm.
 
 Under the hood it's `pvesh get … --output-format json` over one shared SSH connection. Proxmox
-connections work in the desktop window; the built-in web UI doesn't serve them yet. Taking
-snapshots and backups for Proxmox guests are coming.
+connections work in the desktop window; the built-in web UI doesn't serve them yet. Backups
+for Proxmox guests are coming.
 
 ## Disks view
 

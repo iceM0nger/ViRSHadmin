@@ -12,7 +12,7 @@ use crate::pve::{Guest, Kind};
 use crate::pve_guest::{Choices, GuestDetails, free_slot, opt_of, set_first, set_opt};
 
 /// The guest on show and its details.
-fn current(app: &Rc<App>) -> Option<(Guest, GuestDetails)> {
+pub(super) fn current(app: &Rc<App>) -> Option<(Guest, GuestDetails)> {
     let page = &app.pve_page;
     let id = (*page.current.borrow())?;
     let g = app.pve_guests.borrow().iter().find(|g| g.vmid == id).cloned()?;
@@ -20,7 +20,7 @@ fn current(app: &Rc<App>) -> Option<(Guest, GuestDetails)> {
     Some((g, d))
 }
 
-fn label(g: &Guest) -> String {
+pub(super) fn label(g: &Guest) -> String {
     if g.name.is_empty() { format!("{} {}", g.kind.short(), g.vmid) } else { g.name.clone() }
 }
 
@@ -61,7 +61,7 @@ fn combo(title: &str, labels: &[String], sel: usize) -> adw::ComboRow {
     row
 }
 
-fn switch(title: &str, sub: &str, on: bool) -> adw::SwitchRow {
+pub(super) fn switch(title: &str, sub: &str, on: bool) -> adw::SwitchRow {
     let r = adw::SwitchRow::builder().title(title).active(on).build();
     if !sub.is_empty() {
         r.set_subtitle(sub);
@@ -70,7 +70,7 @@ fn switch(title: &str, sub: &str, on: bool) -> adw::SwitchRow {
 }
 
 /// A dialog with a list of rows and the given responses (id, label, look).
-fn dialog(heading: &str, body: &str, rows: &[&gtk::Widget], responses: &[(&str, &str, adw::ResponseAppearance)]) -> adw::AlertDialog {
+pub(super) fn dialog(heading: &str, body: &str, rows: &[&gtk::Widget], responses: &[(&str, &str, adw::ResponseAppearance)]) -> adw::AlertDialog {
     let d = adw::AlertDialog::new(Some(heading), (!body.is_empty()).then_some(body));
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     for r in rows {
@@ -89,7 +89,7 @@ fn dialog(heading: &str, body: &str, rows: &[&gtk::Widget], responses: &[(&str, 
 }
 
 /// Ask once more before something that takes a device away.
-fn confirm(app: &Rc<App>, heading: &str, body: &str, go: &str, f: impl Fn(&Rc<App>) + 'static) {
+pub(super) fn confirm(app: &Rc<App>, heading: &str, body: &str, go: &str, f: impl Fn(&Rc<App>) + 'static) {
     let d = adw::AlertDialog::new(Some(heading), Some(body));
     d.add_response("cancel", "Cancel");
     d.add_response("go", go);
@@ -104,7 +104,7 @@ fn confirm(app: &Rc<App>, heading: &str, body: &str, go: &str, f: impl Fn(&Rc<Ap
     d.present(Some(&app.window));
 }
 
-const R_CANCEL: (&str, &str, adw::ResponseAppearance) = ("cancel", "Cancel", adw::ResponseAppearance::Default);
+pub(super) const R_CANCEL: (&str, &str, adw::ResponseAppearance) = ("cancel", "Cancel", adw::ResponseAppearance::Default);
 const R_SAVE: (&str, &str, adw::ResponseAppearance) = ("save", "Save", adw::ResponseAppearance::Suggested);
 
 fn bus_of(slot: &str) -> &str {

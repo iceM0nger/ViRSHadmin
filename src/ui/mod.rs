@@ -10,6 +10,7 @@ pub mod info;
 pub mod nic_row;
 pub mod pve_page;
 mod pve_devices;
+mod pve_snapshots;
 pub mod settings;
 pub mod stats;
 #[cfg(target_os = "linux")]

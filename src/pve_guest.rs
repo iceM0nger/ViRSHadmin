@@ -316,6 +316,69 @@ pub fn parse_choices(out: &str) -> Choices {
     ch
 }
 
+/// What to do with a snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SnapAct {
+    /// name, description, with RAM (running VMs)
+    Take(String, String, bool),
+    /// name, start the VM afterwards
+    Rollback(String, bool),
+    Delete(String),
+    /// name, new description
+    Describe(String, String),
+}
+
+/// Proxmox's snapshot names: a letter, then letters, digits or _ (2–40 chars).
+pub fn snap_name_ok(n: &str) -> bool {
+    let mut ch = n.chars();
+    matches!(ch.next(), Some(c) if c.is_ascii_alphabetic())
+        && n.len() >= 2
+        && n.len() <= 40
+        && ch.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !n.eq_ignore_ascii_case("current")
+}
+
+pub fn snap_command(node: &str, ct: bool, vmid: u32, act: &SnapAct) -> Result<String> {
+    check_node(node)?;
+    let base = format!("/nodes/{node}/{}/{vmid}/snapshot", if ct { "lxc" } else { "qemu" });
+    let name = match act {
+        SnapAct::Take(n, ..) | SnapAct::Rollback(n, _) | SnapAct::Delete(n) | SnapAct::Describe(n, _) => n,
+    };
+    if !snap_name_ok(name) {
+        anyhow::bail!("A snapshot name starts with a letter and has only letters, digits and _ (2 to 40)");
+    }
+    let desc_ok = |d: &str| !d.contains(['\0', '\n', '\r']);
+    Ok(match act {
+        SnapAct::Take(n, d, ram) => {
+            if !desc_ok(d) {
+                anyhow::bail!("description: one line please");
+            }
+            let mut c = format!("pvesh create {base} --snapname {n}");
+            if !d.is_empty() {
+                c.push_str(&format!(" --description {}", quote(d)));
+            }
+            if *ram && !ct {
+                c.push_str(" --vmstate 1");
+            }
+            c
+        }
+        SnapAct::Rollback(n, start) => {
+            let mut c = format!("pvesh create {base}/{n}/rollback");
+            if *start && !ct {
+                c.push_str(" --start 1");
+            }
+            c
+        }
+        SnapAct::Delete(n) => format!("pvesh delete {base}/{n}"),
+        SnapAct::Describe(n, d) => {
+            if !desc_ok(d) {
+                anyhow::bail!("description: one line please");
+            }
+            format!("pvesh set {base}/{n}/config --description {}", quote(d))
+        }
+    })
+}
+
 /// 'value' for the remote shell.
 pub fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
@@ -443,6 +506,12 @@ impl Pve {
     /// Change settings of a guest. Returns what Proxmox said (a task id or nothing).
     pub fn set_config(&self, g: &Guest, set: &[(String, String)], delete: &[String], digest: &str) -> Result<String> {
         let cmd = set_command(&g.node, g.kind == Kind::Ct, g.vmid, set, delete, digest)?;
+        Ok(self.sh(&format!("{cmd} 2>&1"))?.trim().to_string())
+    }
+
+    /// Take, roll back, delete or describe a snapshot (waits for the task).
+    pub fn guest_snapshot(&self, g: &Guest, act: &SnapAct) -> Result<String> {
+        let cmd = snap_command(&g.node, g.kind == Kind::Ct, g.vmid, act)?;
         Ok(self.sh(&format!("{cmd} 2>&1"))?.trim().to_string())
     }
 
@@ -751,6 +820,20 @@ mod tests {
         assert_eq!(ch.stores.len(), 2);
         assert_eq!(ch.bridges, vec!["vmbr0".to_string()]);
         assert_eq!(ch.isos, vec!["local:iso/A.iso".to_string(), "local:iso/b.iso".to_string()]);
+    }
+
+    #[test]
+    fn snapshots() {
+        assert!(snap_name_ok("before_update") && snap_name_ok("a1"));
+        assert!(!snap_name_ok("1abc") && !snap_name_ok("a") && !snap_name_ok("a-b") && !snap_name_ok("a b") && !snap_name_ok("current") && !snap_name_ok("a;rm"));
+        let t = |a: SnapAct, ct| snap_command("pve", ct, 100, &a).unwrap();
+        assert_eq!(t(SnapAct::Take("s1".into(), "it's ok".into(), true), false), "pvesh create /nodes/pve/qemu/100/snapshot --snapname s1 --description 'it'\\''s ok' --vmstate 1");
+        assert_eq!(t(SnapAct::Take("s1".into(), "".into(), true), true), "pvesh create /nodes/pve/lxc/100/snapshot --snapname s1");
+        assert_eq!(t(SnapAct::Rollback("s1".into(), true), false), "pvesh create /nodes/pve/qemu/100/snapshot/s1/rollback --start 1");
+        assert_eq!(t(SnapAct::Delete("s1".into()), true), "pvesh delete /nodes/pve/lxc/100/snapshot/s1");
+        assert_eq!(t(SnapAct::Describe("s1".into(), "x".into()), false), "pvesh set /nodes/pve/qemu/100/snapshot/s1/config --description 'x'");
+        assert!(snap_command("pve", false, 1, &SnapAct::Delete("../x".into())).is_err());
+        assert!(snap_command("pve", false, 1, &SnapAct::Take("ok".into(), "a\nb".into(), false)).is_err());
     }
 
     #[test]
