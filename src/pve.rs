@@ -724,6 +724,21 @@ mod tests {
         crate::platform::ssh_env();
         let uri = std::env::var("VIRSHADMIN_PVE_TEST").expect("set VIRSHADMIN_PVE_TEST");
         let (p, v) = Pve::open(&uri).unwrap();
+        if std::env::var("VIRSHADMIN_PVE_DISKS").is_ok() {
+            for g in p.cluster().unwrap().guests {
+                let d = p.guest_details(&g).unwrap();
+                for k in d.conf.disks.iter().filter(|k| !k.cdrom && k.volume.contains(':')) {
+                    match p.disk_info(&k.volume) {
+                        Ok(i) => println!("{} {} {:10} {} {} virt {} used {} snaps {}", g.kind.short(), g.vmid, k.slot, i.path, i.format, i.virtual_size, i.actual_size, i.snapshots),
+                        Err(e) => println!("{} {} {:10} {} ERR {e:#}", g.kind.short(), g.vmid, k.slot, k.volume),
+                    }
+                }
+            }
+            if let Some(g) = p.cluster().unwrap().guests.iter().find(|g| g.state == crate::backend::VmState::Running && g.kind == Kind::Vm) {
+                println!("io {} {:?}", g.vmid, p.drive_io(g).unwrap());
+            }
+            return;
+        }
         if std::env::var("VIRSHADMIN_PVE_BACKUPS").is_ok() {
             for g in p.cluster().unwrap().guests {
                 let b = p.backups(&g).unwrap();

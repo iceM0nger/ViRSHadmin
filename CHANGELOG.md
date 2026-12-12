@@ -6,6 +6,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Proxmox guest disks get disk tools**, like a local VM's disks: each disk opens to Info (format, size, space used, qcow2 snapshots, backing file, where it is), Details (partitions and file systems, read through a read-only qemu-nbd), Check and Repair for qcow2 images (VM off) or check & fix for container disks (container off), Grow, Trim (gives free space back to the storage while it runs), Move to another storage or format (live for a running VM), Back up, and a live I/O graph per disk of a running VM
+
 ## [0.1.29] - 2026-12-12
 
 ### Added

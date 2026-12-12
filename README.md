@@ -137,6 +137,18 @@ What you get:
     Everything is saved with the config's digest like the Hardware tab, and removing anything asks
     first. Passthrough devices and deleting "Unused" disks (which destroys their data) stay in the
     web UI.
+    Each disk also opens like a local VM's disk, with **disk tools run on the server**:
+    - **Info**: format, size, space used on the storage, qcow2 snapshots, backing file and where
+      it is (`qemu-img info`). An LVM volume of a guest that's off only exists while it runs, so
+      you get its size. **Details** reads the partitions and file systems through a read-only
+      `qemu-nbd` that's let go again right after.
+    - **Check and repair**: `qemu-img check` for qcow2 images (VM off), with **Repair** after
+      asking; for containers `pct fsck` on the root disk or a mount point (container off).
+    - **Size**: Grow (the disk dialog), and **Trim** gives the guest's free space back to the
+      storage while it runs (`pct fstrim`, or the guest agent's fstrim for VMs).
+    - **Copy**: **Move** the disk to another storage and / or format (qcow2, raw, vmdk), live for a
+      running VM, keeping or deleting the old copy; **Back up** opens the Backups tab.
+    - A live **I/O graph** for each disk of a running VM.
   - **Snapshots** as a tree (newer ones under the one they came from), with "you are here" on
     the one the guest runs from:
     - **Take** (camera button): name, description, and for a running VM optionally **with the

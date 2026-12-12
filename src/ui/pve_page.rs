@@ -71,6 +71,13 @@ pub struct PvePage {
     pub(super) details: RefCell<Option<GuestDetails>>,
     wired: std::cell::Cell<bool>,
     app: RefCell<std::rc::Weak<App>>,
+    /// per-drive I/O graphs of the guest on show (slot → graph, read, write)
+    drive_io: RefCell<HashMap<String, (Graph, Ring, Ring)>>,
+    /// last counters: (VMID, when, slot → (read, written))
+    drive_last: RefCell<Option<(u32, std::time::Instant, HashMap<String, (u64, u64)>)>>,
+    io_busy: std::cell::Cell<bool>,
+    /// the guest the drive graphs are for
+    drive_for: std::cell::Cell<u32>,
 }
 
 fn page() -> adw::PreferencesPage {
@@ -262,6 +269,10 @@ impl PvePage {
             details: RefCell::default(),
             wired: std::cell::Cell::new(false),
             app: RefCell::default(),
+            drive_io: RefCell::default(),
+            drive_last: RefCell::default(),
+            io_busy: std::cell::Cell::new(false),
+            drive_for: std::cell::Cell::new(0),
         }
     }
 
@@ -418,12 +429,56 @@ impl PvePage {
             self.disk.set_value(&if running { super::info::rate(h.disk_r.last()) } else { "—".into() }, &if running { format!("read · {} written", super::info::rate(h.disk_w.last())) } else { "while it runs".into() });
         }
 
+        self.sample_drives(app, g);
+
         // config, IPs, snapshots: on opening and when the state changes
         let key = (g.vmid, g.state);
         if *self.loaded.borrow() != Some(key) {
             *self.loaded.borrow_mut() = Some(key);
             self.load(app, g.clone());
         }
+    }
+
+    /// The I/O graph of a drive, kept while the same guest is on show.
+    fn drive_graph(&self, slot: &str) -> Graph {
+        let mut m = self.drive_io.borrow_mut();
+        m.entry(slot.to_string()).or_insert_with(|| (super::disk_row::io_graph(), Ring::default(), Ring::default())).0.clone()
+    }
+
+    pub(super) fn show_tab(&self, name: &str) {
+        self.stack.set_visible_child_name(name);
+    }
+
+    /// Per-drive read / write rates while the Devices tab shows a running VM.
+    fn sample_drives(&self, app: &Rc<App>, g: &Guest) {
+        if g.kind != Kind::Vm || g.state != VmState::Running || self.stack.visible_child_name().as_deref() != Some("devices") || self.io_busy.get() {
+            return;
+        }
+        let Some(p) = app.pve.borrow().clone() else { return };
+        self.io_busy.set(true);
+        let g2 = g.clone();
+        let vmid = g.vmid;
+        run(app, p, move |p| p.drive_io(&g2), move |app, r| {
+            let page = &app.pve_page;
+            page.io_busy.set(false);
+            let Ok(now) = r else { return };
+            let t = std::time::Instant::now();
+            let prev = page.drive_last.borrow_mut().replace((vmid, t, now.clone()));
+            let Some((id, t0, before)) = prev else { return };
+            if id != vmid || page.drive_for.get() != vmid {
+                return;
+            }
+            let dt = t.duration_since(t0).as_secs_f64().max(0.5);
+            for (slot, (graph, rr, ww)) in page.drive_io.borrow_mut().iter_mut() {
+                let (Some(a), Some(b)) = (before.get(slot), now.get(slot)) else { continue };
+                let rd = b.0.saturating_sub(a.0) as f64 / dt;
+                let wr = b.1.saturating_sub(a.1) as f64 / dt;
+                rr.push(rd);
+                ww.push(wr);
+                graph.set(vec![("Read", rr, graph::BLUE, true), ("Write", ww, graph::PINK, true)]);
+                graph.set_value(&super::info::rate(rd), &format!("read · {} written", super::info::rate(wr)));
+            }
+        });
     }
 
     /// Read the guest again (after a change).
@@ -452,6 +507,9 @@ impl PvePage {
     }
 
     fn fill(&self, g: &Guest, d: GuestDetails) {
+        if self.drive_for.replace(g.vmid) != g.vmid {
+            self.drive_io.borrow_mut().clear();
+        }
         let c = &d.conf;
         let ct = g.kind == Kind::Ct;
         let running = g.state == VmState::Running;
@@ -497,6 +555,10 @@ impl PvePage {
             adds.push(btn("list-add-symbolic", "Add a disk", Rc::new(|app| devices::add_disk(app))));
         }
         gd.set_header_suffix(Some(&add_box(adds)));
+        let agent = {
+            let a = c.get("agent");
+            a.starts_with('1') || a.contains("enabled=1")
+        };
         for k in &c.disks {
             let cd = k.cdrom;
             let (title, icon) = if cd {
@@ -521,12 +583,19 @@ impl PvePage {
             if !o.is_empty() {
                 sub.push(o);
             }
-            let row = dev_row(super::icons::header(icon), &title, &sub.join("\n"));
             let slot = k.slot.clone();
+            let real_disk = !cd && (pve_guest::device_key(&slot) || slot == "rootfs");
+            if real_disk {
+                if let Some(app) = app_w.upgrade() {
+                    let edit = btn("document-edit-symbolic", "Change this disk", Rc::new(move |app| devices::edit_disk(app, &slot)));
+                    let io = (!ct).then(|| self.drive_graph(&k.slot));
+                    gd.add(&super::pve_drive::build(&app, g, k, &title, &sub.join("\n"), edit, io.as_ref(), agent));
+                    continue;
+                }
+            }
+            let row = dev_row(super::icons::header(icon), &title, &sub.join("\n"));
             if cd && pve_guest::device_key(&slot) {
                 row.add_suffix(&btn("document-edit-symbolic", "Change the disc", Rc::new(move |app| devices::edit_cd(app, Some(slot.clone())))));
-            } else if !cd && (pve_guest::device_key(&slot) || slot == "rootfs") {
-                row.add_suffix(&btn("document-edit-symbolic", "Change this disk", Rc::new(move |app| devices::edit_disk(app, &slot))));
             }
             gd.add(&row);
         }

@@ -12,6 +12,7 @@ pub mod pve_page;
 mod pve_devices;
 mod pve_snapshots;
 mod pve_backups;
+mod pve_drive;
 pub mod settings;
 pub mod stats;
 #[cfg(target_os = "linux")]
