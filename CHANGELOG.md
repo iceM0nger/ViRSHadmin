@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-12
+
 ### Added
 
 - **Proxmox guest disks get disk tools**, like a local VM's disks: each disk opens to Info (format, size, space used, qcow2 snapshots, backing file, where it is), Details (partitions and file systems, read through a read-only qemu-nbd), Check and Repair for qcow2 images (VM off) or check & fix for container disks (container off), Grow, Trim (gives free space back to the storage while it runs), Move to another storage or format (live for a running VM), Back up, and a live I/O graph per disk of a running VM
@@ -304,7 +306,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.30
 [0.1.29]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.29
 [0.1.28]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.28
 [0.1.27]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.27
