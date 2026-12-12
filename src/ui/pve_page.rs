@@ -12,6 +12,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::App;
+use super::pve_devices as devices;
 use super::graph::{self, Graph, Scale};
 use crate::backend::VmState;
 use crate::hoststats::Ring;
@@ -62,11 +63,12 @@ pub struct PvePage {
 
     hist: RefCell<HashMap<u32, Hist>>,
     /// the guest on show (VMID)
-    current: RefCell<Option<u32>>,
+    pub(super) current: RefCell<Option<u32>>,
     /// its config etc. were loaded for this (VMID, state)
     loaded: RefCell<Option<(u32, VmState)>>,
-    details: RefCell<Option<GuestDetails>>,
+    pub(super) details: RefCell<Option<GuestDetails>>,
     wired: std::cell::Cell<bool>,
+    app: RefCell<std::rc::Weak<App>>,
 }
 
 fn page() -> adw::PreferencesPage {
@@ -254,6 +256,7 @@ impl PvePage {
             loaded: RefCell::default(),
             details: RefCell::default(),
             wired: std::cell::Cell::new(false),
+            app: RefCell::default(),
         }
     }
 
@@ -262,6 +265,7 @@ impl PvePage {
         if self.wired.replace(true) {
             return;
         }
+        *self.app.borrow_mut() = Rc::downgrade(app);
         let acts: [(&str, Option<Power>); 8] = [
             ("start", Some(Power::Start)),
             ("resume", Some(Power::Resume)),
@@ -459,7 +463,34 @@ impl PvePage {
         for gr in self.dev_groups.borrow_mut().drain(..) {
             self.dev_page.remove(&gr);
         }
+        let app_w = self.app.borrow().clone();
+        // a button that runs `f(app)` when clicked
+        let btn = |icon: &str, tip: &str, f: Rc<dyn Fn(&Rc<App>)>| {
+            let b = gtk::Button::builder().icon_name(icon).tooltip_text(tip).valign(gtk::Align::Center).css_classes(["flat"]).build();
+            let w = app_w.clone();
+            b.connect_clicked(move |_| {
+                if let Some(app) = w.upgrade() {
+                    f(&app);
+                }
+            });
+            b
+        };
+        let add_box = |items: Vec<gtk::Button>| {
+            let bx = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            for b in items {
+                bx.append(&b);
+            }
+            bx
+        };
         let gd = adw::PreferencesGroup::builder().title(if ct { "Root disk and mount points" } else { "Disks and CD/DVD" }).build();
+        let mut adds = Vec::new();
+        if ct {
+            adds.push(btn("list-add-symbolic", "Add a mount point", Rc::new(|app| devices::add_disk(app))));
+        } else {
+            adds.push(btn("media-optical-symbolic", "Add a CD/DVD drive", Rc::new(|app| devices::edit_cd(app, None))));
+            adds.push(btn("list-add-symbolic", "Add a disk", Rc::new(|app| devices::add_disk(app))));
+        }
+        gd.set_header_suffix(Some(&add_box(adds)));
         for k in &c.disks {
             let cd = k.cdrom;
             let (title, icon) = if cd {
@@ -484,9 +515,17 @@ impl PvePage {
             if !o.is_empty() {
                 sub.push(o);
             }
-            gd.add(&dev_row(super::icons::header(icon), &title, &sub.join("\n")));
+            let row = dev_row(super::icons::header(icon), &title, &sub.join("\n"));
+            let slot = k.slot.clone();
+            if cd && pve_guest::device_key(&slot) {
+                row.add_suffix(&btn("document-edit-symbolic", "Change the disc", Rc::new(move |app| devices::edit_cd(app, Some(slot.clone())))));
+            } else if !cd && (pve_guest::device_key(&slot) || slot == "rootfs") {
+                row.add_suffix(&btn("document-edit-symbolic", "Change this disk", Rc::new(move |app| devices::edit_disk(app, &slot))));
+            }
+            gd.add(&row);
         }
         let gn = adw::PreferencesGroup::builder().title("Network").build();
+        gn.set_header_suffix(Some(&btn("list-add-symbolic", "Add a network card", Rc::new(|app| devices::edit_nic(app, None)))));
         for n in &c.nics {
             let mut sub = vec![format!("{} · bridge {}", n.model, if n.bridge.is_empty() { "—" } else { &n.bridge }), format!("MAC {}", n.mac)];
             if !n.ip.is_empty() {
@@ -505,7 +544,10 @@ impl PvePage {
             if !flags.is_empty() {
                 sub.push(flags.join(" · "));
             }
-            gn.add(&dev_row(super::icons::header("network-wired-symbolic"), &if n.name.is_empty() { n.slot.clone() } else { format!("{} ({})", n.slot, n.name) }, &sub.join("\n")));
+            let row = dev_row(super::icons::header("network-wired-symbolic"), &if n.name.is_empty() { n.slot.clone() } else { format!("{} ({})", n.slot, n.name) }, &sub.join("\n"));
+            let slot = n.slot.clone();
+            row.add_suffix(&btn("document-edit-symbolic", "Change this network card", Rc::new(move |app| devices::edit_nic(app, Some(slot.clone())))));
+            gn.add(&row);
         }
         if c.nics.is_empty() {
             gn.set_description(Some("No network card"));

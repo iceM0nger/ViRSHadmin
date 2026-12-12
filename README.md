@@ -122,8 +122,22 @@ What you get:
     guest, what Proxmox can't change live shows in a banner as waiting for a restart. Firmware and
     machine type are shown but fixed; notes with several lines or HTML stay for the web UI.
   - **Devices** (disks, CD/DVD, whole disks passed through, network cards with bridge / VLAN /
-    firewall, PCI and USB passthrough) and **Snapshots**: read-only for now, change them in the
-    Proxmox web UI.
+    firewall, PCI and USB passthrough), with a pencil on each one and **+** buttons:
+    - **CD/DVD**: pick an ISO image from the server's storages, eject (No disc), add a drive or
+      remove it.
+    - **Disks**: grow them (never shrink), cache, discard, show as SSD, IO thread, include in
+      backups; **add** a new disk (bus, storage with its free space, size) or **detach** one. A
+      detached disk becomes an "Unused disk" in Proxmox with its data kept; a whole disk passed
+      through (`/dev/disk/by-id/…`) is just taken out of the VM.
+    - **Containers**: grow the root disk and mount points, add a mount point (storage, size, path
+      inside), detach one.
+    - **Network cards**: model (VirtIO, E1000, E1000E, RTL8139, vmxnet3), bridge, VLAN tag,
+      Proxmox firewall, connected / unplugged, and for containers the IPv4 address (dhcp or
+      static) and gateway; add a card (Proxmox picks the MAC) or remove one.
+    Everything is saved with the config's digest like the Hardware tab, and removing anything asks
+    first. Passthrough devices and deleting "Unused" disks (which destroys their data) stay in the
+    web UI.
+  - **Snapshots**: read-only for now, change them in the Proxmox web UI.
   - **Stats**: live CPU, memory, network and disk I/O graphs.
   - **Config**: the guest's Proxmox config file.
 - **Power**: Start, Shut down, Reboot, Pause / Resume, Reset (VMs) and Force stop. Everything but
@@ -140,8 +154,8 @@ What you get:
   Alacritty, kitty, foot, WezTerm or xterm.
 
 Under the hood it's `pvesh get … --output-format json` over one shared SSH connection. Proxmox
-connections work in the desktop window; the built-in web UI doesn't serve them yet. Changing
-devices, taking snapshots and backups for Proxmox guests are coming.
+connections work in the desktop window; the built-in web UI doesn't serve them yet. Taking
+snapshots and backups for Proxmox guests are coming.
 
 ## Disks view
 

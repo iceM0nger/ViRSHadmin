@@ -425,6 +425,11 @@ pub fn login_help(target: &str, err: &str) -> String {
              Start one (systemctl --user enable --now ssh-agent), add your key (ssh-add), then Reconnect. \
              If the server doesn't have your key yet: ssh-copy-id"
                 .to_string()
+        } else if agent_empty() {
+            "Your SSH agent is running but holds no keys, and the server refused the key files ssh tried on its own. \
+             Add your key to the agent (ssh-add ~/.ssh/id_ed25519, it asks the passphrase once), \
+             or copy it to the server once with ssh-copy-id; then Reconnect"
+                .to_string()
         } else {
             "The server refused every key your SSH agent offered. Add yours with ssh-add (ssh-add -l lists them), \
              or copy it to the server once with ssh-copy-id; then Reconnect"
@@ -436,6 +441,17 @@ pub fn login_help(target: &str, err: &str) -> String {
         "It needs SSH key login; check that ssh in a terminal gets in without a password".to_string()
     };
     format!("can't log in to {target} over SSH: {why}\n\n{fix}")
+}
+
+/// The agent runs but has no keys loaded (`ssh-add -l` exits 1).
+fn agent_empty() -> bool {
+    std::process::Command::new("ssh-add")
+        .arg("-l")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.code() == Some(1))
+        .unwrap_or(false)
 }
 
 fn runtime_dir() -> std::path::PathBuf {

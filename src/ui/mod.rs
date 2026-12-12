@@ -9,6 +9,7 @@ pub mod icons;
 pub mod info;
 pub mod nic_row;
 pub mod pve_page;
+mod pve_devices;
 pub mod settings;
 pub mod stats;
 #[cfg(target_os = "linux")]

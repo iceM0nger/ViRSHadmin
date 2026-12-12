@@ -196,6 +196,126 @@ pub struct GuestDetails {
 /// Settings the Hardware tab may change (nothing else is ever sent).
 pub const EDITABLE: &[&str] = &["name", "hostname", "description", "tags", "onboot", "cores", "sockets", "cpu", "memory", "balloon", "swap", "boot", "vga", "agent"];
 
+/// Device keys that can be set from the Devices tab: disks, CD/DVD,
+/// container mount points and network cards. (Not unusedN: deleting
+/// those destroys the data; not hostpci/usb: passthrough stays manual.)
+pub fn device_key(k: &str) -> bool {
+    let base = k.trim_end_matches(|c: char| c.is_ascii_digit());
+    let n = &k[base.len()..];
+    !n.is_empty() && n.len() <= 2 && ["ide", "sata", "scsi", "virtio", "mp", "net"].contains(&base)
+}
+
+fn key_ok(k: &str) -> bool {
+    EDITABLE.contains(&k) || device_key(k)
+}
+
+/// Change one "a,b=c,d=e" option: Some(v) sets it, None removes it.
+pub fn set_opt(v: &str, key: &str, val: Option<&str>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut done = false;
+    for (i, p) in v.split(',').enumerate() {
+        let is_key = i > 0 && p.split_once('=').map(|x| x.0) == Some(key);
+        if is_key {
+            if let (Some(x), false) = (val, done) {
+                parts.push(format!("{key}={x}"));
+                done = true;
+            }
+        } else if !p.is_empty() || i == 0 {
+            parts.push(p.to_string());
+        }
+    }
+    if let (Some(x), false) = (val, done) {
+        parts.push(format!("{key}={x}"));
+    }
+    parts.join(",")
+}
+
+/// Replace the first part (volume, or model=MAC) and keep the options.
+pub fn set_first(v: &str, first: &str) -> String {
+    match v.split_once(',') {
+        Some((_, rest)) => format!("{first},{rest}"),
+        None => first.to_string(),
+    }
+}
+
+/// The first free slot: bus0, bus1… up to `max`.
+pub fn free_slot(c: &GuestConf, bus: &str, max: u32, prefer: &[u32]) -> Option<String> {
+    let used = |s: &str| c.keys.iter().any(|(k, _)| k == s);
+    prefer.iter().copied().chain(0..max).map(|i| format!("{bus}{i}")).find(|s| !used(s))
+}
+
+pub fn opt_of<'a>(v: &'a str, key: &str) -> &'a str {
+    opt(v, key)
+}
+
+/// Grow a disk: `pvesh set …/resize --disk scsi0 --size +10G`.
+pub fn resize_command(node: &str, ct: bool, vmid: u32, disk: &str, grow_gib: u32) -> Result<String> {
+    check_node(node)?;
+    if !(device_key(disk) && !disk.starts_with("net")) && disk != "rootfs" {
+        anyhow::bail!("{disk} can't be resized from here");
+    }
+    if grow_gib == 0 || grow_gib > 65536 {
+        anyhow::bail!("odd size");
+    }
+    Ok(format!("pvesh set /nodes/{node}/{}/{vmid}/resize --disk {disk} --size '+{grow_gib}G'", if ct { "lxc" } else { "qemu" }))
+}
+
+/// A storage on the node, for new disks.
+#[derive(Clone, Debug, Default)]
+pub struct Store {
+    pub name: String,
+    /// images, rootdir, iso…
+    pub content: String,
+    pub avail: u64,
+}
+
+/// What the device dialogs offer: storages, ISO images, bridges.
+#[derive(Clone, Debug, Default)]
+pub struct Choices {
+    pub stores: Vec<Store>,
+    pub isos: Vec<String>,
+    pub bridges: Vec<String>,
+}
+
+pub fn parse_choices(out: &str) -> Choices {
+    let mut ch = Choices::default();
+    if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(section(out, "st").trim()) {
+        for x in a {
+            if x["active"].as_u64() == Some(0) {
+                continue;
+            }
+            ch.stores.push(Store {
+                name: x["storage"].as_str().unwrap_or("").into(),
+                content: x["content"].as_str().unwrap_or("").into(),
+                avail: x["avail"].as_u64().unwrap_or(0),
+            });
+        }
+    }
+    ch.stores.retain(|s| !s.name.is_empty());
+    ch.stores.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(section(out, "br").trim()) {
+        for x in a {
+            let t = x["type"].as_str().unwrap_or("");
+            if t == "bridge" || t == "OVSBridge" {
+                ch.bridges.push(x["iface"].as_str().unwrap_or("").into());
+            }
+        }
+    }
+    ch.bridges.retain(|b| !b.is_empty());
+    ch.bridges.sort();
+    for l in section(out, "iso").lines() {
+        if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(l.trim()) {
+            for x in a {
+                if let Some(v) = x["volid"].as_str() {
+                    ch.isos.push(v.into());
+                }
+            }
+        }
+    }
+    ch.isos.sort_by_key(|v| v.to_lowercase());
+    ch
+}
+
 /// 'value' for the remote shell.
 pub fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
@@ -210,7 +330,7 @@ pub fn set_command(node: &str, ct: bool, vmid: u32, set: &[(String, String)], de
     }
     let mut cmd = format!("pvesh set /nodes/{node}/{}/{vmid}/config", if ct { "lxc" } else { "qemu" });
     for (k, v) in set {
-        if !EDITABLE.contains(&k.as_str()) {
+        if !key_ok(k) {
             anyhow::bail!("{k} can't be changed from here");
         }
         if v.contains('\0') || (k != "description" && v.contains('\n')) {
@@ -219,7 +339,7 @@ pub fn set_command(node: &str, ct: bool, vmid: u32, set: &[(String, String)], de
         cmd.push_str(&format!(" --{k} {}", quote(v)));
     }
     for k in delete {
-        if !EDITABLE.contains(&k.as_str()) {
+        if !key_ok(k) {
             anyhow::bail!("{k} can't be changed from here");
         }
     }
@@ -324,6 +444,36 @@ impl Pve {
     pub fn set_config(&self, g: &Guest, set: &[(String, String)], delete: &[String], digest: &str) -> Result<String> {
         let cmd = set_command(&g.node, g.kind == Kind::Ct, g.vmid, set, delete, digest)?;
         Ok(self.sh(&format!("{cmd} 2>&1"))?.trim().to_string())
+    }
+
+    /// Change devices: the config change (with the digest), then any disk growth.
+    pub fn change_devices(&self, g: &Guest, set: &[(String, String)], delete: &[String], digest: &str, grow: Option<(String, u32)>) -> Result<String> {
+        let ct = g.kind == Kind::Ct;
+        let mut cmds = Vec::new();
+        if !set.is_empty() || !delete.is_empty() {
+            cmds.push(set_command(&g.node, ct, g.vmid, set, delete, digest)?);
+        }
+        if let Some((disk, n)) = grow {
+            cmds.push(resize_command(&g.node, ct, g.vmid, &disk, n)?);
+        }
+        if cmds.is_empty() {
+            anyhow::bail!("nothing to change");
+        }
+        // stop at the first failure; its message is the output
+        let script = cmds.iter().map(|c| format!("{c} 2>&1 || exit 1")).collect::<Vec<_>>().join("; ");
+        Ok(self.sh(&script)?.trim().to_string())
+    }
+
+    /// Storages, ISO images and bridges of a node, for the device dialogs.
+    pub fn choices(&self, node: &str) -> Result<Choices> {
+        check_node(node)?;
+        let out = self.sh(&format!(
+            "echo @@st; pvesh get /nodes/{node}/storage --enabled 1 --output-format json 2>/dev/null; echo; \
+             echo @@br; pvesh get /nodes/{node}/network --output-format json 2>/dev/null; echo; \
+             echo @@iso; for s in $(pvesh get /nodes/{node}/storage --enabled 1 --content iso --output-format json 2>/dev/null | grep -o '\"storage\":\"[^\"]*\"' | cut -d'\"' -f4); do \
+             pvesh get /nodes/{node}/storage/$s/content --content iso --output-format json 2>/dev/null; echo; done; echo @@end"
+        ))?;
+        Ok(parse_choices(&out))
     }
 }
 
@@ -577,6 +727,30 @@ mod tests {
         assert!(set_command("pve", false, 1, &[], &[], "").is_err());
         assert!(set_command("pve", false, 1, &[("cores".into(), "2".into())], &[], "zz;rm").unwrap().ends_with("'2'"));
         assert_eq!(parse_pending(r#"[{"key":"cores","value":6,"pending":8},{"key":"memory","value":4096},{"key":"balloon","delete":1}]"#), vec!["cores", "balloon"]);
+    }
+
+    #[test]
+    fn device_edits() {
+        assert!(device_key("scsi0") && device_key("net12") && device_key("mp3") && device_key("ide2"));
+        assert!(!device_key("unused0") && !device_key("hostpci0") && !device_key("scsi") && !device_key("efidisk0") && !device_key("net123"));
+        let c = set_command("pve", false, 1, &[("scsi1".into(), "local-lvm:32,discard=on".into())], &["net1".into()], "").unwrap();
+        assert_eq!(c, "pvesh set /nodes/pve/qemu/1/config --scsi1 'local-lvm:32,discard=on' --delete 'net1'");
+        assert!(set_command("pve", false, 1, &[], &["unused0".into()], "").is_err());
+        assert_eq!(set_opt("local:1/a.qcow2,size=32G,ssd=1", "ssd", None), "local:1/a.qcow2,size=32G");
+        assert_eq!(set_opt("local:1/a.qcow2,size=32G", "discard", Some("on")), "local:1/a.qcow2,size=32G,discard=on");
+        assert_eq!(set_opt("virtio=AA,bridge=vmbr0,tag=5", "tag", Some("7")), "virtio=AA,bridge=vmbr0,tag=7");
+        assert_eq!(set_first("virtio=AA,bridge=vmbr0", "e1000=AA"), "e1000=AA,bridge=vmbr0");
+        assert_eq!(set_first("none,media=cdrom", "local:iso/d.iso"), "local:iso/d.iso,media=cdrom");
+        assert_eq!(resize_command("pve", true, 2, "rootfs", 4).unwrap(), "pvesh set /nodes/pve/lxc/2/resize --disk rootfs --size '+4G'");
+        assert!(resize_command("pve", false, 2, "net0", 4).is_err() && resize_command("pve", false, 2, "scsi0", 0).is_err());
+        let c = parse_conf("ide2: none,media=cdrom\nnet0: virtio=AA,bridge=vmbr0\nscsi0: local:1/a,size=1G\n", 1, false);
+        assert_eq!(free_slot(&c, "ide", 4, &[2, 0]).as_deref(), Some("ide0"));
+        assert_eq!(free_slot(&c, "net", 32, &[]).as_deref(), Some("net1"));
+        let out = "@@st\n[{\"storage\":\"local\",\"content\":\"iso,backup\",\"avail\":100,\"active\":1},{\"storage\":\"local-lvm\",\"content\":\"images,rootdir\",\"avail\":5,\"active\":1}]\n@@br\n[{\"iface\":\"vmbr0\",\"type\":\"bridge\"},{\"iface\":\"eno1\",\"type\":\"eth\"}]\n@@iso\n[{\"volid\":\"local:iso/b.iso\"},{\"volid\":\"local:iso/A.iso\"}]\n\n@@end\n";
+        let ch = parse_choices(out);
+        assert_eq!(ch.stores.len(), 2);
+        assert_eq!(ch.bridges, vec!["vmbr0".to_string()]);
+        assert_eq!(ch.isos, vec!["local:iso/A.iso".to_string(), "local:iso/b.iso".to_string()]);
     }
 
     #[test]
