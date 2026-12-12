@@ -234,7 +234,7 @@ impl App {
     }
 
     pub fn toast(&self, msg: &str) {
-        let t = adw::Toast::new(msg);
+        let t = adw::Toast::new(&glib::markup_escape_text(msg));
         t.set_timeout(3);
         self.toasts.add_toast(t);
     }
@@ -246,7 +246,8 @@ impl App {
     }
 
     pub fn error(&self, what: &str, err: &anyhow::Error) {
-        let t = adw::Toast::new(&format!("{what}: {err:#}"));
+        // toasts take markup: error text can hold & < >
+        let t = adw::Toast::new(&glib::markup_escape_text(&format!("{what}: {err:#}")));
         t.set_timeout(8);
         self.toasts.add_toast(t);
     }

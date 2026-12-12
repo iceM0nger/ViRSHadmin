@@ -9,7 +9,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 ### Added
 
 - **Proxmox servers get the real Info tab**: the same live Cores, Processor, Power, Memory, Temperatures, Network, Disks and interface cards as this PC, read over SSH once a second, and the same facts (system, motherboard, BIOS, CPU, RAM sticks, virtualization, vfio devices) plus Proxmox storage, every disk with SMART health, SSD life left and what uses it (passed to which VM, LVM, mounts), every guest's disks with their options, and the network setup
-- **Proxmox guests get the same tabs as a local VM**, with the same header: Info (the server), Overview (state, CPU, memory, IP addresses from the guest agent or the container, OS type, notes, CPU type, ballooning, firmware and Secure Boot keys, machine, boot order, TPM, display, agent, disks, network cards, passthrough devices by name), Hardware, Devices and Snapshots (read-only for now), Stats (CPU, memory, network, disk I/O) and Config (the guest's config file)
+- **Proxmox guests get the same tabs as a local VM**, with the same header: Info (the server), Overview (state, CPU, memory, IP addresses from the guest agent or the container, OS type, notes, CPU type, ballooning, firmware and Secure Boot keys, machine, boot order, TPM, display, agent, disks, network cards, passthrough devices by name), Hardware, Devices and Snapshots, Stats (CPU, memory, network, disk I/O) and Config (the guest's config file)
+- **Change Proxmox guest hardware**: the Hardware tab is editable with Apply / Revert — name or host name, notes, tags, start with the server, sockets, cores, CPU model (keeping extra CPU flags), memory, ballooning, swap for containers, boot device, display and the QEMU guest agent. Apply lists every change and asks first; it's saved with the config's digest, so a change made meanwhile in the web UI is never overwritten. Changes waiting for a guest restart show in a banner
 
 ### Fixed
 

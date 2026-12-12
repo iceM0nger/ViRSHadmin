@@ -15,7 +15,6 @@ use super::App;
 use super::graph::{self, Graph, Scale};
 use crate::backend::VmState;
 use crate::hoststats::Ring;
-use crate::hostinfo::Section;
 use crate::pve::{self, Guest, Kind, Power, Pve};
 use crate::pve_guest::{self, GuestDetails};
 
@@ -50,8 +49,7 @@ pub struct PvePage {
     ov_ip: adw::ActionRow,
     ov_groups: RefCell<Vec<adw::PreferencesGroup>>,
     ov_text: Rc<RefCell<String>>,
-    hw_page: adw::PreferencesPage,
-    hw_groups: RefCell<Vec<adw::PreferencesGroup>>,
+    hw: Hw,
     dev_page: adw::PreferencesPage,
     dev_groups: RefCell<Vec<adw::PreferencesGroup>>,
     snap_page: adw::PreferencesPage,
@@ -179,8 +177,8 @@ impl PvePage {
         ov_page.add(&g_status);
         stack.add_titled_with_icon(&ov_page, Some("overview"), "Overview", "dialog-information-symbolic");
 
-        let hw_page = page();
-        stack.add_titled_with_icon(&hw_page, Some("hardware"), "Hardware", "preferences-system-symbolic");
+        let hw = Hw::new();
+        stack.add_titled_with_icon(&hw.root, Some("hardware"), "Hardware", "preferences-system-symbolic");
         let dev_page = page();
         stack.add_titled_with_icon(&dev_page, Some("devices"), "Devices", "drive-harddisk-symbolic");
         let snap_page = page();
@@ -241,8 +239,7 @@ impl PvePage {
             ov_ip,
             ov_groups: RefCell::default(),
             ov_text,
-            hw_page,
-            hw_groups: RefCell::default(),
+            hw,
             dev_page,
             dev_groups: RefCell::default(),
             snap_page,
@@ -275,6 +272,26 @@ impl PvePage {
             ("stop", Some(Power::Stop)),
             ("console", None),
         ];
+        {
+            let w = Rc::downgrade(app);
+            self.hw.apply.connect_clicked(move |_| {
+                if let Some(app) = w.upgrade() {
+                    apply_hardware(&app);
+                }
+            });
+            let w = Rc::downgrade(app);
+            self.hw.revert.connect_clicked(move |_| {
+                if let Some(app) = w.upgrade() {
+                    let page = &app.pve_page;
+                    let d = page.details.borrow().clone();
+                    let id = *page.current.borrow();
+                    let g = id.and_then(|id| app.pve_guests.borrow().iter().find(|g| g.vmid == id).cloned());
+                    if let (Some(d), Some(g)) = (d, g) {
+                        page.hw.fill(&g, &d);
+                    }
+                }
+            });
+        }
         for (name, p) in acts {
             let a = gio::SimpleAction::new(name, None);
             let w = Rc::downgrade(app);
@@ -400,6 +417,15 @@ impl PvePage {
         }
     }
 
+    /// Read the guest again (after a change).
+    pub fn reload(&self, app: &Rc<App>) {
+        let id = *self.current.borrow();
+        if let Some(g) = id.and_then(|id| app.pve_guests.borrow().iter().find(|g| g.vmid == id).cloned()) {
+            *self.loaded.borrow_mut() = Some((g.vmid, g.state));
+            self.load(app, g);
+        }
+    }
+
     fn load(&self, app: &Rc<App>, g: Guest) {
         let Some(p) = app.pve.borrow().clone() else { return };
         let g2 = g.clone();
@@ -426,44 +452,8 @@ impl PvePage {
         put_sections(&self.ov_page, &self.ov_groups, &sections);
         *self.ov_text.borrow_mut() = crate::hostinfo::as_text(&sections);
 
-        // Hardware (read-only)
-        let mut hw = Vec::new();
-        let mut s = Section::new("General", "document-properties-symbolic");
-        s.add("Name", if ct { c.get("hostname") } else { c.get("name") });
-        s.add("Notes", c.get("description"));
-        s.add("Tags", c.get("tags").replace(';', ", "));
-        s.add(if ct { "Operating system" } else { "Guest OS type" }, if ct { c.get("ostype").to_string() } else { pve_guest::os_label(c.get("ostype")).to_string() });
-        s.add("Start at boot", if c.get("onboot") == "1" { "Yes" } else { "No" });
-        hw.push(s);
-        let mut s = Section::new("CPU and memory", "processor-symbolic");
-        let cores: u32 = c.get("cores").parse().unwrap_or(1);
-        let sockets: u32 = c.get("sockets").parse().unwrap_or(1);
-        s.add_note("vCPUs", (cores * sockets).to_string(), format!("{sockets} socket{} × {cores} core{}", if sockets == 1 { "" } else { "s" }, if cores == 1 { "" } else { "s" }));
-        if !ct {
-            s.add("CPU model", if c.get("cpu").is_empty() { "kvm64 (default)".to_string() } else { c.get("cpu").replace(',', ", ") });
-        }
-        s.add("Memory", crate::hostinfo::bytes(c.get("memory").parse::<u64>().unwrap_or(0) << 20));
-        if ct {
-            s.add("Swap", crate::hostinfo::bytes(c.get("swap").parse::<u64>().unwrap_or(0) << 20));
-        } else {
-            s.add("Ballooning", match c.get("balloon") { "0" => "Off".to_string(), "" => "On".into(), v => format!("At least {}", crate::hostinfo::bytes(v.parse::<u64>().unwrap_or(0) << 20)) });
-        }
-        hw.push(s);
-        if !ct {
-            let mut s = Section::new("Boot", "drive-harddisk-system-symbolic");
-            s.add("Firmware", if c.get("bios") == "ovmf" { "UEFI (OVMF) · fixed after creation" } else { "BIOS (SeaBIOS)" });
-            s.add("Machine", if c.get("machine").is_empty() { "i440fx (default)" } else { c.get("machine") });
-            s.add("Boot from", pve_guest::boot_order(c));
-            hw.push(s);
-            let mut s = Section::new("Display", "video-display-symbolic");
-            s.add("Display", pve_guest::vga_label(c.get("vga")));
-            s.add("Guest agent", if c.get("agent").starts_with('1') || c.get("agent").contains("enabled=1") { "On" } else { "Off" });
-            hw.push(s);
-        }
-        let mut s = Section::new("Changing these", "dialog-information-symbolic");
-        s.add_note("Read-only here for now", "Use the Proxmox web UI to change them", "ViRSHadmin shows Proxmox guests without touching them; editing comes later");
-        hw.push(s);
-        put_sections(&self.hw_page, &self.hw_groups, &hw);
+        // Hardware: editable
+        self.hw.fill(g, &d);
 
         // Devices
         for gr in self.dev_groups.borrow_mut().drain(..) {
@@ -559,6 +549,392 @@ impl PvePage {
         super::icons::decorate(self.stack.upcast_ref());
         *self.details.borrow_mut() = Some(d);
     }
+}
+
+const CPU_TYPES: &[&str] = &["host", "x86-64-v2-AES", "x86-64-v3", "x86-64-v4", "kvm64", "qemu64", "max"];
+const VGA_TYPES: &[&str] = &["std", "qxl", "virtio", "virtio-gl", "vmware", "cirrus", "serial0", "none"];
+
+fn combo(title: &str) -> (adw::ComboRow, gtk::StringList) {
+    let list = gtk::StringList::new(&[]);
+    let row = adw::ComboRow::builder().title(title).model(&list).build();
+    (row, list)
+}
+
+/// Pick `value` in a combo, adding it first if it's not one of `known`.
+fn combo_fill(row: &adw::ComboRow, list: &gtk::StringList, known: &[String], labels: &dyn Fn(&str) -> String, value: &str) -> Vec<String> {
+    let mut vals: Vec<String> = known.to_vec();
+    if !vals.iter().any(|v| v == value) {
+        vals.insert(0, value.to_string());
+    }
+    list.splice(0, list.n_items(), &vals.iter().map(|v| labels(v)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+    row.set_selected(vals.iter().position(|v| v == value).unwrap_or(0) as u32);
+    vals
+}
+
+/// What the Hardware tab started from, to work out the changes.
+#[derive(Clone, Default, PartialEq)]
+struct HwBase {
+    ct: bool,
+    name: String,
+    notes: String,
+    notes_editable: bool,
+    tags: String,
+    onboot: bool,
+    sockets: u32,
+    cores: u32,
+    cpu: String,
+    mem_mib: u64,
+    balloon: String,
+    swap_mib: u64,
+    boot: Vec<String>,
+    legacy_boot: bool,
+    vga: String,
+    agent: String,
+}
+
+struct Hw {
+    root: gtk::Box,
+    banner: adw::Banner,
+    name: adw::EntryRow,
+    notes: adw::EntryRow,
+    tags: adw::EntryRow,
+    onboot: adw::SwitchRow,
+    sockets: adw::SpinRow,
+    cores: adw::SpinRow,
+    cpu: (adw::ComboRow, gtk::StringList),
+    mem: adw::SpinRow,
+    balloon: adw::SwitchRow,
+    swap: adw::SpinRow,
+    fw: adw::ActionRow,
+    machine: adw::ActionRow,
+    boot: (adw::ComboRow, gtk::StringList),
+    vga: (adw::ComboRow, gtk::StringList),
+    agent: adw::SwitchRow,
+    g_boot: adw::PreferencesGroup,
+    g_disp: adw::PreferencesGroup,
+    apply: gtk::Button,
+    revert: gtk::Button,
+    base: RefCell<Option<HwBase>>,
+    cpu_vals: RefCell<Vec<String>>,
+    boot_vals: RefCell<Vec<String>>,
+    vga_vals: RefCell<Vec<String>>,
+}
+
+impl Hw {
+    fn new() -> Hw {
+        let name = adw::EntryRow::builder().title("Name").build();
+        let notes = adw::EntryRow::builder().title("Notes (optional)").build();
+        let tags = adw::EntryRow::builder().title("Tags (comma separated)").build();
+        let onboot = adw::SwitchRow::builder().title("Start with the server").subtitle("Start at boot of the Proxmox server").build();
+        let g_gen = adw::PreferencesGroup::builder().title("General").build();
+        for r in [name.upcast_ref::<gtk::Widget>(), notes.upcast_ref(), tags.upcast_ref(), onboot.upcast_ref()] {
+            g_gen.add(r);
+        }
+        let sockets = adw::SpinRow::with_range(1.0, 8.0, 1.0);
+        sockets.set_title("Sockets");
+        let cores = adw::SpinRow::with_range(1.0, 512.0, 1.0);
+        cores.set_title("Cores per socket");
+        let cpu = combo("CPU model");
+        cpu.0.set_subtitle("host gives the VM the real CPU (fastest, but no live migration to other CPUs)");
+        let mem = adw::SpinRow::with_range(0.125, 4096.0, 0.25);
+        mem.set_digits(2);
+        mem.set_title("Memory (GiB)");
+        let balloon = adw::SwitchRow::builder().title("Ballooning").subtitle("Lets Proxmox take back RAM the guest doesn't use").build();
+        let swap = adw::SpinRow::with_range(0.0, 512.0, 0.25);
+        swap.set_digits(2);
+        swap.set_title("Swap (GiB)");
+        let g_cpu = adw::PreferencesGroup::builder().title("CPU and memory").build();
+        for r in [sockets.upcast_ref::<gtk::Widget>(), cores.upcast_ref(), cpu.0.upcast_ref(), mem.upcast_ref(), balloon.upcast_ref(), swap.upcast_ref()] {
+            g_cpu.add(r);
+        }
+        let fw = adw::ActionRow::builder().title("Firmware").build();
+        let machine = adw::ActionRow::builder().title("Machine").build();
+        for r in [&fw, &machine] {
+            r.add_css_class("property");
+        }
+        let boot = combo("Boot from");
+        let g_boot = adw::PreferencesGroup::builder().title("Boot").build();
+        g_boot.add(&fw);
+        g_boot.add(&machine);
+        g_boot.add(&boot.0);
+        let vga = combo("Display");
+        let agent = adw::SwitchRow::builder().title("QEMU guest agent").subtitle("Clean shutdown and IP addresses (install qemu-guest-agent in the guest)").build();
+        let g_disp = adw::PreferencesGroup::builder().title("Display and agent").build();
+        g_disp.add(&vga.0);
+        g_disp.add(&agent);
+
+        let pp = page();
+        pp.set_vexpand(true);
+        for g in [&g_gen, &g_cpu, &g_boot, &g_disp] {
+            pp.add(g);
+        }
+        let banner = adw::Banner::new("");
+        let apply = gtk::Button::builder().label("Apply").css_classes(["suggested-action"]).build();
+        let revert = gtk::Button::builder().label("Revert").build();
+        let bar = gtk::ActionBar::new();
+        bar.pack_start(&gtk::Label::builder().label("Saved to Proxmox when you press Apply").css_classes(["dim-label"]).build());
+        bar.pack_end(&apply);
+        bar.pack_end(&revert);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&banner);
+        root.append(&pp);
+        root.append(&bar);
+        Hw {
+            root,
+            banner,
+            name,
+            notes,
+            tags,
+            onboot,
+            sockets,
+            cores,
+            cpu,
+            mem,
+            balloon,
+            swap,
+            fw,
+            machine,
+            boot,
+            vga,
+            agent,
+            g_boot,
+            g_disp,
+            apply,
+            revert,
+            base: RefCell::default(),
+            cpu_vals: RefCell::default(),
+            boot_vals: RefCell::default(),
+            vga_vals: RefCell::default(),
+        }
+    }
+
+    fn fill(&self, g: &Guest, d: &GuestDetails) {
+        let c = &d.conf;
+        let ct = g.kind == Kind::Ct;
+        let num = |k: &str, dflt: u64| c.get(k).parse::<u64>().unwrap_or(dflt);
+        let boot_raw = c.get("boot");
+        let legacy_boot = !boot_raw.is_empty() && !boot_raw.starts_with("order=");
+        let mut boot: Vec<String> = boot_raw.strip_prefix("order=").map(|o| o.split(';').map(str::to_string).collect()).unwrap_or_default();
+        if boot.is_empty() {
+            boot = c.disks.iter().filter(|k| !k.slot.starts_with("efidisk") && !k.slot.starts_with("tpmstate") && !k.slot.starts_with("unused")).map(|k| k.slot.clone()).collect();
+        }
+        let b = HwBase {
+            ct,
+            name: c.get(if ct { "hostname" } else { "name" }).to_string(),
+            notes: c.notes_raw.trim().to_string(),
+            notes_editable: !c.notes_raw.trim().contains('\n') && !c.notes_raw.contains('<'),
+            tags: c.get("tags").replace(';', ", "),
+            onboot: c.get("onboot") == "1",
+            sockets: num("sockets", 1) as u32,
+            cores: num("cores", 1) as u32,
+            cpu: c.get("cpu").to_string(),
+            mem_mib: num("memory", 512),
+            balloon: c.get("balloon").to_string(),
+            swap_mib: num("swap", 512),
+            boot,
+            legacy_boot,
+            vga: c.get("vga").to_string(),
+            agent: c.get("agent").to_string(),
+        };
+        self.name.set_text(&b.name);
+        self.name.set_title(if ct { "Host name" } else { "Name" });
+        self.notes.set_text(if b.notes_editable { &b.notes } else { "" });
+        self.notes.set_sensitive(b.notes_editable);
+        self.notes.set_title(if b.notes_editable { "Notes (optional)" } else { "Notes: several lines or HTML, change them in the web UI" });
+        self.tags.set_text(&b.tags);
+        self.onboot.set_active(b.onboot);
+        self.sockets.set_value(b.sockets as f64);
+        self.cores.set_value(b.cores as f64);
+        self.mem.set_value(b.mem_mib as f64 / 1024.0);
+        self.balloon.set_active(b.balloon != "0");
+        self.swap.set_value(b.swap_mib as f64 / 1024.0);
+        for w in [self.sockets.upcast_ref::<gtk::Widget>(), self.cpu.0.upcast_ref(), self.balloon.upcast_ref()] {
+            w.set_visible(!ct);
+        }
+        self.swap.set_visible(ct);
+        self.cores.set_title(if ct { "Cores" } else { "Cores per socket" });
+        self.g_boot.set_visible(!ct);
+        self.g_disp.set_visible(!ct);
+        let cpu_type = b.cpu.split(',').next().unwrap_or("").to_string();
+        let known: Vec<String> = CPU_TYPES.iter().map(|x| x.to_string()).collect();
+        *self.cpu_vals.borrow_mut() = combo_fill(&self.cpu.0, &self.cpu.1, &known, &|v| if v.is_empty() { "kvm64 (default)".into() } else { v.to_string() }, &cpu_type);
+        let uefi = c.get("bios") == "ovmf";
+        let sb = c.get("efidisk0").contains("pre-enrolled-keys=1");
+        self.fw.set_subtitle(if uefi { if sb { "UEFI with Secure Boot keys · fixed after creation" } else { "UEFI · fixed after creation" } } else { "BIOS (SeaBIOS) · fixed after creation" });
+        self.machine.set_subtitle(if c.get("machine").is_empty() { "i440fx (default)" } else { c.get("machine") });
+        let devs: Vec<String> = {
+            let mut v = b.boot.clone();
+            for k in c.disks.iter().filter(|k| !k.slot.starts_with("efidisk") && !k.slot.starts_with("tpmstate") && !k.slot.starts_with("unused")) {
+                if !v.contains(&k.slot) {
+                    v.push(k.slot.clone());
+                }
+            }
+            for n in &c.nics {
+                if !v.contains(&n.slot) {
+                    v.push(n.slot.clone());
+                }
+            }
+            v
+        };
+        let label_of = |slot: &str| -> String {
+            if let Some(k) = c.disks.iter().find(|k| k.slot == slot) {
+                if k.cdrom {
+                    format!("{slot} · CD/DVD {}", k.volume.rsplit('/').next().unwrap_or(""))
+                } else {
+                    format!("{slot} · disk {}", crate::hostinfo::bytes(k.size))
+                }
+            } else if slot.starts_with("net") {
+                format!("{slot} · network (PXE)")
+            } else {
+                slot.to_string()
+            }
+        };
+        let first = b.boot.first().cloned().unwrap_or_default();
+        *self.boot_vals.borrow_mut() = combo_fill(&self.boot.0, &self.boot.1, &devs, &label_of, &first);
+        self.boot.0.set_sensitive(!b.legacy_boot);
+        self.boot.0.set_subtitle(if b.legacy_boot { "Old-style boot setting: change it in the web UI" } else { "The rest keep their order after it" });
+        let vga_type = b.vga.split(',').next().unwrap_or("").to_string();
+        let known: Vec<String> = VGA_TYPES.iter().map(|x| x.to_string()).collect();
+        *self.vga_vals.borrow_mut() = combo_fill(&self.vga.0, &self.vga.1, &known, &|v| pve_guest::vga_label(v), if vga_type.is_empty() { "std" } else { &vga_type });
+        self.agent.set_active(b.agent.starts_with('1') || b.agent.contains("enabled=1"));
+
+        // what waits for a restart
+        let running = g.state == VmState::Running;
+        if !d.pending.is_empty() {
+            self.banner.set_title(&format!("Saved, waiting for a restart of the guest: {}", d.pending.join(", ")));
+            self.banner.set_revealed(true);
+        } else if running {
+            self.banner.set_title("It's running: Proxmox applies what it can now, the rest after a full shut down and start");
+            self.banner.set_revealed(true);
+        } else {
+            self.banner.set_revealed(false);
+        }
+        *self.base.borrow_mut() = Some(b);
+    }
+
+    /// (key, old, new) for display, and the set / delete lists to send.
+    fn changes(&self) -> (Vec<(String, String, String)>, Vec<(String, String)>, Vec<String>) {
+        let Some(b) = self.base.borrow().clone() else { return Default::default() };
+        let mut show = Vec::new();
+        let mut set = Vec::new();
+        let mut del = Vec::new();
+        let mut put = |label: &str, key: &str, old: String, new: String, value: Option<String>| {
+            if old != new {
+                show.push((label.to_string(), old, new));
+                match value {
+                    Some(v) => set.push((key.to_string(), v)),
+                    None => del.push(key.to_string()),
+                }
+            }
+        };
+        let name = self.name.text().trim().to_string();
+        put(if b.ct { "Host name" } else { "Name" }, if b.ct { "hostname" } else { "name" }, b.name.clone(), name.clone(), Some(name));
+        if b.notes_editable {
+            let n = self.notes.text().trim().to_string();
+            put("Notes", "description", b.notes.clone(), n.clone(), if n.is_empty() { None } else { Some(n) });
+        }
+        let tags: Vec<String> = self.tags.text().split([',', ';', ' ']).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+        let tags_s = tags.join(", ");
+        put("Tags", "tags", b.tags.clone(), tags_s, if tags.is_empty() { None } else { Some(tags.join(";")) });
+        let yn = |v: bool| if v { "Yes".to_string() } else { "No".to_string() };
+        put("Start with the server", "onboot", yn(b.onboot), yn(self.onboot.is_active()), Some(if self.onboot.is_active() { "1" } else { "0" }.into()));
+        let cores = self.cores.value() as u32;
+        put("Cores", "cores", b.cores.to_string(), cores.to_string(), Some(cores.to_string()));
+        let mem = (self.mem.value() * 1024.0).round() as u64;
+        put("Memory", "memory", crate::hostinfo::bytes(b.mem_mib << 20), crate::hostinfo::bytes(mem << 20), Some(mem.to_string()));
+        if b.ct {
+            let sw = (self.swap.value() * 1024.0).round() as u64;
+            put("Swap", "swap", crate::hostinfo::bytes(b.swap_mib << 20), crate::hostinfo::bytes(sw << 20), Some(sw.to_string()));
+        } else {
+            let so = self.sockets.value() as u32;
+            put("Sockets", "sockets", b.sockets.to_string(), so.to_string(), Some(so.to_string()));
+            let old_type = b.cpu.split(',').next().unwrap_or("").to_string();
+            let new_type = self.cpu_vals.borrow().get(self.cpu.0.selected() as usize).cloned().unwrap_or_default();
+            if new_type != old_type {
+                // keep any flags after the type
+                let rest = b.cpu.split_once(',').map(|x| format!(",{}", x.1)).unwrap_or_default();
+                put("CPU model", "cpu", if old_type.is_empty() { "kvm64".into() } else { old_type }, new_type.clone(), Some(format!("{new_type}{rest}")));
+            }
+            let on = self.balloon.is_active();
+            let was = b.balloon != "0";
+            if on != was {
+                put("Ballooning", "balloon", yn(was), yn(on), if on { None } else { Some("0".into()) });
+            }
+            if !b.legacy_boot {
+                let first = self.boot_vals.borrow().get(self.boot.0.selected() as usize).cloned().unwrap_or_default();
+                if b.boot.first() != Some(&first) && !first.is_empty() {
+                    let mut order = vec![first.clone()];
+                    order.extend(b.boot.iter().filter(|x| **x != first).cloned());
+                    put("Boot order", "boot", b.boot.join(" → "), order.join(" → "), Some(format!("order={}", order.join(";"))));
+                }
+            }
+            let old_vga = b.vga.split(',').next().unwrap_or("").to_string();
+            let new_vga = self.vga_vals.borrow().get(self.vga.0.selected() as usize).cloned().unwrap_or_default();
+            if new_vga != (if old_vga.is_empty() { "std".to_string() } else { old_vga.clone() }) {
+                let rest = b.vga.split_once(',').map(|x| format!(",{}", x.1)).unwrap_or_default();
+                put("Display", "vga", pve_guest::vga_label(&old_vga), pve_guest::vga_label(&new_vga), Some(format!("{new_vga}{rest}")));
+            }
+            let a_on = self.agent.is_active();
+            let a_was = b.agent.starts_with('1') || b.agent.contains("enabled=1");
+            if a_on != a_was {
+                // keep the agent's other options
+                let rest: Vec<&str> = b.agent.split(',').filter(|p| !p.is_empty() && *p != "0" && *p != "1" && !p.starts_with("enabled=")).collect();
+                let v = if rest.is_empty() { if a_on { "1".to_string() } else { "0".to_string() } } else { format!("enabled={},{}", a_on as u8, rest.join(",")) };
+                put("QEMU guest agent", "agent", yn(a_was), yn(a_on), Some(v));
+            }
+        }
+        (show, set, del)
+    }
+}
+
+/// Show what will change, ask, then send it to Proxmox.
+fn apply_hardware(app: &Rc<App>) {
+    let page = &app.pve_page;
+    let id = *page.current.borrow();
+    let Some(g) = id.and_then(|id| app.pve_guests.borrow().iter().find(|g| g.vmid == id).cloned()) else { return };
+    let (show, set, del) = page.hw.changes();
+    if show.is_empty() {
+        app.toast("Nothing changed");
+        return;
+    }
+    if set.iter().any(|(k, v)| (k == "name" || k == "hostname") && v.is_empty()) {
+        app.toast("The name can't be empty");
+        return;
+    }
+    let digest = page.details.borrow().as_ref().map(|d| d.digest.clone()).unwrap_or_default();
+    let name = if g.name.is_empty() { format!("{} {}", g.kind.short(), g.vmid) } else { g.name.clone() };
+    let body = show.iter().map(|(k, a, b)| format!("{k}: {} → {}", if a.is_empty() { "—" } else { a }, if b.is_empty() { "—" } else { b })).collect::<Vec<_>>().join("\n");
+    let running = g.state == VmState::Running;
+    let d = adw::AlertDialog::new(
+        Some(&format!("Change {name} ({} {})?", g.kind.short(), g.vmid)),
+        Some(&format!("{body}{}", if running { "\n\nIt's running: what can't change live waits until it's shut down and started again." } else { "" })),
+    );
+    d.add_response("cancel", "Cancel");
+    d.add_response("go", "Apply");
+    d.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+    d.set_close_response("cancel");
+    let app2 = app.clone();
+    d.connect_response(None, move |_, r| {
+        if r != "go" {
+            return;
+        }
+        let Some(p) = app2.pve.borrow().clone() else { return };
+        let (g, set, del, digest, name) = (g.clone(), set.clone(), del.clone(), digest.clone(), name.clone());
+        run(&app2, p, move |p| p.set_config(&g, &set, &del, &digest), move |app, r| match r {
+            Ok(_) => {
+                app.toast(&format!("{name}: saved to Proxmox"));
+                app.refresh();
+                app.pve_page.reload(app);
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let hint = if msg.contains("digest") { "\n\nSomeone changed it meanwhile (web UI?). It was read again: check and apply once more." } else { "" };
+                app.error(&format!("Changing {name}"), &anyhow::anyhow!("{msg}{hint}"));
+                app.pve_page.reload(app);
+            }
+        });
+    });
+    d.present(Some(&app.window));
 }
 
 /// Open the guest's screen (VMs) or a shell in it (containers).

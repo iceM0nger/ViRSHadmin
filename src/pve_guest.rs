@@ -49,6 +49,8 @@ pub struct GuestConf {
     /// (slot, value): hostpci0 → "0000:0e:00,pcie=1", usb0 → "host=046d:c52b"
     pub passthrough: Vec<(String, String)>,
     pub snaps: Vec<Snap>,
+    /// the notes as stored (may be HTML / several lines)
+    pub notes_raw: String,
 }
 
 impl GuestConf {
@@ -165,6 +167,7 @@ pub fn parse_conf(raw: &str, vmid: u32, ct: bool) -> GuestConf {
         c.snaps.push(s);
     }
     c.snaps.retain(|s| !s.name.is_empty());
+    c.notes_raw = notes.join("\n");
     if !notes.is_empty() {
         c.keys.insert(0, ("description".into(), plain_notes(&notes.join("\n"))));
     }
@@ -184,6 +187,59 @@ pub struct GuestDetails {
     pub usb: Vec<(String, String)>,
     /// why there are no IPs (no agent…)
     pub ip_note: String,
+    /// Proxmox's checksum of the config: a change is refused if someone else changed it meanwhile
+    pub digest: String,
+    /// settings saved but waiting for a restart (running VMs)
+    pub pending: Vec<String>,
+}
+
+/// Settings the Hardware tab may change (nothing else is ever sent).
+pub const EDITABLE: &[&str] = &["name", "hostname", "description", "tags", "onboot", "cores", "sockets", "cpu", "memory", "balloon", "swap", "boot", "vga", "agent"];
+
+/// 'value' for the remote shell.
+pub fn quote(v: &str) -> String {
+    format!("'{}'", v.replace('\'', "'\\''"))
+}
+
+/// The `pvesh set` command for a config change: only EDITABLE keys, with
+/// the digest so Proxmox refuses it if the config changed in between.
+pub fn set_command(node: &str, ct: bool, vmid: u32, set: &[(String, String)], delete: &[String], digest: &str) -> Result<String> {
+    check_node(node)?;
+    if set.is_empty() && delete.is_empty() {
+        anyhow::bail!("nothing to change");
+    }
+    let mut cmd = format!("pvesh set /nodes/{node}/{}/{vmid}/config", if ct { "lxc" } else { "qemu" });
+    for (k, v) in set {
+        if !EDITABLE.contains(&k.as_str()) {
+            anyhow::bail!("{k} can't be changed from here");
+        }
+        if v.contains('\0') || (k != "description" && v.contains('\n')) {
+            anyhow::bail!("{k}: invalid value");
+        }
+        cmd.push_str(&format!(" --{k} {}", quote(v)));
+    }
+    for k in delete {
+        if !EDITABLE.contains(&k.as_str()) {
+            anyhow::bail!("{k} can't be changed from here");
+        }
+    }
+    if !delete.is_empty() {
+        cmd.push_str(&format!(" --delete {}", quote(&delete.join(","))));
+    }
+    if digest.chars().all(|c| c.is_ascii_hexdigit()) && !digest.is_empty() {
+        cmd.push_str(&format!(" --digest {digest}"));
+    }
+    Ok(cmd)
+}
+
+/// Keys with a change waiting for a restart, from `…/pending`.
+pub fn parse_pending(json: &str) -> Vec<String> {
+    let Ok(Value::Array(a)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    a.iter()
+        .filter(|x| x.get("pending").is_some() || x.get("delete").is_some())
+        .filter_map(|x| x["key"].as_str().map(str::to_string))
+        .filter(|k| k != "digest")
+        .collect()
 }
 
 fn section<'a>(out: &'a str, name: &str) -> &'a str {
@@ -225,8 +281,15 @@ impl Pve {
             (true, true) => format!("pvesh get /nodes/{}/lxc/{}/interfaces --output-format json 2>&1", g.node, g.vmid),
             (true, false) => format!("qm guest cmd {} network-get-interfaces 2>&1", g.vmid),
         };
-        let out = self.sh(&format!("echo @@conf; cat {file}; echo @@ips; {ips}; echo; echo @@pci; lspci -D 2>/dev/null; echo @@usb; lsusb 2>/dev/null; echo @@end"))?;
+        let api = format!("/nodes/{}/{}/{}", g.node, if ct { "lxc" } else { "qemu" }, g.vmid);
+        let out = self.sh(&format!(
+            "echo @@conf; cat {file}; echo @@ips; {ips}; echo; echo @@pci; lspci -D 2>/dev/null; echo @@usb; lsusb 2>/dev/null; \
+             echo @@digest; pvesh get {api}/config --output-format json 2>/dev/null | grep -o '\"digest\":\"[0-9a-f]*\"'; \
+             echo @@pending; pvesh get {api}/pending --output-format json 2>/dev/null; echo; echo @@end"
+        ))?;
         let mut d = GuestDetails { conf: parse_conf(section(&out, "conf"), g.vmid, ct), ..Default::default() };
+        d.digest = section(&out, "digest").trim().trim_start_matches("\"digest\":\"").trim_end_matches('"').to_string();
+        d.pending = parse_pending(section(&out, "pending").trim());
         let ip_out = section(&out, "ips");
         d.ips = parse_ips(ip_out);
         if running && d.ips.is_empty() {
@@ -253,6 +316,14 @@ impl Pve {
             })
             .collect();
         Ok(d)
+    }
+}
+
+impl Pve {
+    /// Change settings of a guest. Returns what Proxmox said (a task id or nothing).
+    pub fn set_config(&self, g: &Guest, set: &[(String, String)], delete: &[String], digest: &str) -> Result<String> {
+        let cmd = set_command(&g.node, g.kind == Kind::Ct, g.vmid, set, delete, digest)?;
+        Ok(self.sh(&format!("{cmd} 2>&1"))?.trim().to_string())
     }
 }
 
@@ -494,6 +565,18 @@ mod tests {
         let g = crate::pve::parse_resources(r#"[{"type":"qemu","vmid":100,"name":"web","node":"pve","status":"stopped"}]"#).unwrap().guests.remove(0);
         let ov = overview(&g, &d);
         assert!(ov.iter().any(|s| s.title == "Passthrough"));
+    }
+
+    #[test]
+    fn set_commands() {
+        let c = set_command("pve", false, 250, &[("cores".into(), "8".into()), ("name".into(), "it's".into())], &["balloon".into()], "ab12").unwrap();
+        assert_eq!(c, "pvesh set /nodes/pve/qemu/250/config --cores '8' --name 'it'\\''s' --delete 'balloon' --digest ab12");
+        assert!(set_command("pve", true, 1, &[("args".into(), "x".into())], &[], "").is_err());
+        assert!(set_command("pve", false, 1, &[("name".into(), "a\nb".into())], &[], "").is_err());
+        assert!(set_command("p;x", false, 1, &[("cores".into(), "2".into())], &[], "").is_err());
+        assert!(set_command("pve", false, 1, &[], &[], "").is_err());
+        assert!(set_command("pve", false, 1, &[("cores".into(), "2".into())], &[], "zz;rm").unwrap().ends_with("'2'"));
+        assert_eq!(parse_pending(r#"[{"key":"cores","value":6,"pending":8},{"key":"memory","value":4096},{"key":"balloon","delete":1}]"#), vec!["cores", "balloon"]);
     }
 
     #[test]

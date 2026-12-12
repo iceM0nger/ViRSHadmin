@@ -112,9 +112,18 @@ What you get:
     container itself for CTs), then the guest's details: OS type, notes, tags, start at boot,
     vCPUs and CPU type, memory and ballooning, firmware (UEFI / Secure Boot keys), machine, boot
     order, TPM, display, guest agent, disks, network cards and passthrough devices by name.
-  - **Hardware**, **Devices** (disks, CD/DVD, whole disks passed through, network cards with
-    bridge / VLAN / firewall, PCI and USB passthrough) and **Snapshots**: read-only for now, change
-    them in the Proxmox web UI.
+  - **Hardware**, editable with **Apply / Revert**: name (host name for containers), notes, tags,
+    start with the server, sockets and cores, CPU model (host, x86-64-v2-AES … v4, kvm64, qemu64,
+    max; extra CPU flags are kept), memory, ballooning, swap (containers), which device to boot
+    from, display (std, QXL/SPICE, VirtIO, VirtIO-GL, VMware, serial, none) and the QEMU guest
+    agent. Apply first lists every change ("Cores: 4 → 6") and asks. It's saved with `pvesh set`
+    together with the config's digest, so if someone changed the guest meanwhile (in the web UI)
+    Proxmox refuses, ViRSHadmin reads it again and you check and apply once more. On a running
+    guest, what Proxmox can't change live shows in a banner as waiting for a restart. Firmware and
+    machine type are shown but fixed; notes with several lines or HTML stay for the web UI.
+  - **Devices** (disks, CD/DVD, whole disks passed through, network cards with bridge / VLAN /
+    firewall, PCI and USB passthrough) and **Snapshots**: read-only for now, change them in the
+    Proxmox web UI.
   - **Stats**: live CPU, memory, network and disk I/O graphs.
   - **Config**: the guest's Proxmox config file.
 - **Power**: Start, Shut down, Reboot, Pause / Resume, Reset (VMs) and Force stop. Everything but
@@ -132,7 +141,7 @@ What you get:
 
 Under the hood it's `pvesh get … --output-format json` over one shared SSH connection. Proxmox
 connections work in the desktop window; the built-in web UI doesn't serve them yet. Changing
-hardware, taking snapshots and backups for Proxmox guests are coming.
+devices, taking snapshots and backups for Proxmox guests are coming.
 
 ## Disks view
 
