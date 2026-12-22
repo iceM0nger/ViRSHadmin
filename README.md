@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.29-7c3aed" alt="version">
+  <a href="https://github.com/iceM0nger/ViRSHadmin/releases/latest"><img src="https://img.shields.io/github/v/release/iceM0nger/ViRSHadmin?color=7c3aed&label=version" alt="latest release"></a>
   <img src="https://img.shields.io/badge/license-MIT-22c55e" alt="license">
   <img src="https://img.shields.io/badge/GTK4-libadwaita-4a86cf" alt="GTK4 + libadwaita">
   <img src="https://img.shields.io/badge/made%20with-Rust-b7410e" alt="Rust">
@@ -15,10 +15,95 @@ ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have 
 (It's still there in the **XML** tab, for when you want it.) It also has a **web UI**, so you can
 manage your VMs from a phone or another PC.
 
+**[Install and update](#install-and-update)** · [Features](#features) · [VM commands](#vm-commands) ·
+[Proxmox VE](#proxmox-ve) · [Web UI](#web-ui) · [Build from source](#build-arch) ·
+[Changelog](CHANGELOG.md)
+
 <p align="center">
   <img src="assets/screenshot-info.png" alt="ViRSHadmin Info tab: live per-core load by CCD, CPU, power, memory, temperatures, network, disks and a card per GPU" width="100%">
   <br><sub>The Info tab: live graphs of the PC it runs on (dark theme)</sub>
 </p>
+
+## Install and update
+
+ViRSHadmin runs on Linux (x86_64). It needs GTK4, libadwaita and libvirt; on Arch / CachyOS:
+
+```bash
+pala -S --needed gtk4 libadwaita libvirt virt-viewer polkit
+```
+
+### Install
+
+Pick one. Each installs for your user only, into `~/.local` (no sudo), and puts ViRSHadmin in
+your app launcher.
+
+**From the latest release** (ready-made, nothing to compile): copy all of this into a terminal.
+
+```bash
+cd "$(mktemp -d)"
+v=$(curl -fsSL https://api.github.com/repos/iceM0nger/ViRSHadmin/releases/latest | grep -m1 '"tag_name"' | cut -d'"' -f4)
+f=virshadmin-${v#v}-x86_64-linux.tar.gz
+curl -fsSLO https://github.com/iceM0nger/ViRSHadmin/releases/download/$v/$f
+curl -fsSLO https://github.com/iceM0nger/ViRSHadmin/releases/download/$v/$f.sha256
+sha256sum -c $f.sha256 && tar xzf $f && cd ${f%.tar.gz} && ./install.sh
+```
+
+It finds the newest version, downloads it with its checksum, checks it (`…: OK`) and installs.
+Or by hand: download `virshadmin-X.Y.Z-x86_64-linux.tar.gz` from
+[Releases](https://github.com/iceM0nger/ViRSHadmin/releases/latest), unpack it and run `./install.sh`
+inside.
+
+**From the source** (compiles it, a minute or two):
+
+```bash
+git clone https://github.com/iceM0nger/ViRSHadmin.git
+cd ViRSHadmin && ./setup.sh
+```
+
+**On Arch or FrostLion OS**, install from the [frostlion] repo and update with `pala -Syu`.
+<!-- TODO: the [frostlion] repo's address and how to add it, once it's public (beta) -->
+
+Your user needs to be in the `libvirt` group for `qemu:///system`:
+`sudo usermod -aG libvirt $USER`, then log out and in.
+
+### Update
+
+**In the app (0.1.32 and newer):** ViRSHadmin looks for a new release once a day. When one is
+out, a glowing yellow **⬆ version** mark shows at the top of the VM list. Click it, read what's
+new, press **Update now**, then **Restart ViRSHadmin**. It downloads the release, checks its
+SHA-256 (a damaged download installs nothing), installs it like `./install.sh` and keeps your
+settings. Running VMs keep running.
+Settings → **Updates** sets how often it looks (every day, every week, never) and has **Check now**.
+
+**From a terminal:**
+
+```bash
+virshadmin update --check    # is a newer release out? shows what's new
+virshadmin update            # download, check and install it
+```
+
+Then quit ViRSHadmin (tray icon → Quit) and start it again.
+
+**From 0.1.31 or older** (no updater yet): run the release commands from
+[Install](#install) again, or in your source folder:
+
+```bash
+git pull && ./install.sh
+```
+
+Quit ViRSHadmin from the tray and start it again. From then on the app updates itself.
+
+**Which way updates which copy:**
+
+| Installed with | Update with |
+|---|---|
+| `./install.sh` or `./setup.sh` (into `~/.local`) | **⬆** in the app, or `virshadmin update` |
+| a package from the [frostlion] repo | `pala -Syu` (the app only tells you a new version is out) |
+| `sudo ./install.sh --system` (into `/usr/local`) | the new release's tarball: `sudo ./install.sh --system` |
+| running from a source folder (`cargo run`) | `git pull` |
+
+Your settings (`~/.config/virshadmin/`) and VMs are never touched by an update.
+Remove ViRSHadmin with `./install.sh --uninstall`.
 
 ## Features
 - Connections: local `qemu:///system` / `qemu:///session`, remote hosts over SSH (key-based), any custom URI
@@ -78,28 +163,6 @@ runs every executable file in `qemu.d/` too), so both run. Restart libvirt once 
 Don't call `virsh` from a hook: libvirt waits for the hook to finish, so calling back into it can
 hang it. ViRSHadmin warns when a script does. To have the `default` network up, run
 `sudo virsh net-autostart default` once instead.
-
-## Updates
-ViRSHadmin looks for a new release once a day (Settings → **Updates**: every day, every week or
-never; **Check now** looks right away). When one is out, a glowing yellow **⬆ version** mark
-shows at the top of the VM list. Click it to read what's new, then **Update now**: it downloads
-the release, checks its SHA-256 against the release's, installs it the same way `./install.sh`
-does and offers **Restart ViRSHadmin**. Running VMs keep running. If the download is damaged
-nothing is installed.
-
-From a terminal:
-
-```bash
-virshadmin update --check    # is a newer release out?
-virshadmin update            # download, check and install it
-```
-
-A copy installed from a package (the [frostlion] repo) never downloads anything itself: the mark
-says the update comes with the system update, `pala -Syu`.
-
-This works for copies installed in `~/.local` (`./install.sh`). A system-wide copy
-(`sudo ./install.sh --system`) is updated the same way by hand, with the new release's tarball;
-a copy run from a build folder is updated with `git pull` and `./install.sh`.
 
 ## VM commands
 Start and stop VMs from a terminal or a script, without opening the window. They do the same
@@ -348,11 +411,6 @@ Then open `http://<server-ip>:8090`. The service file is `data/virshadmin-web.se
 Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…6` tabs · `Ctrl+Q` quit
 
 ## Build (Arch)
-On Arch or FrostLion OS, install from the [frostlion] repo and update with `pala -Syu`.
-<!-- TODO: the [frostlion] repo's address, once it's public (beta) -->
-
-From source:
-
 ```bash
 ./setup.sh              # checks what's needed, compiles, installs to ~/.local
 ```
