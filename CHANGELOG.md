@@ -10,6 +10,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 - **VM commands from the terminal**: `virshadmin list`, `start`, `shutdown`, `reboot`, `stop` (force off), `reset`, `suspend` and `resume` NAME, without opening the window — e.g. `virshadmin start frostlion-gpu`. They work on libvirt and Proxmox connections (`-c pve://host start 140`, by ID or name), refuse to start a VM whose disk is mounted on this PC, say "already running" / "already off" instead of failing, and return exit codes for scripts
 
+### Fixed
+
+- **The app crashed when the list of VMs changed while a VM was selected**, e.g. after defining a new VM with virsh or another tool, so new VMs never showed up. It now updates the list and keeps the selection
+
 ## [0.1.30] - 2026-12-12
 
 ### Added

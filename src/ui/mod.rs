@@ -586,9 +586,12 @@ impl App {
                 self.list.append(&row);
                 rows.push((v.name.clone(), Row { dot, name, sub }));
             }
-            // restore selection
+            // restore selection; let go of `rows` first: select_row runs the
+            // row-selected handler, which reads it (a held borrow aborted the app)
             let sel = self.selected.borrow().clone();
-            if let Some(i) = sel.and_then(|s| rows.iter().position(|r| r.0 == s)) {
+            let at = sel.and_then(|s| rows.iter().position(|r| r.0 == s));
+            drop(rows);
+            if let Some(i) = at {
                 if let Some(r) = self.list.row_at_index(i as i32) {
                     self.list.select_row(Some(&r));
                 }
@@ -648,7 +651,8 @@ impl App {
                     app.apply_list(vms);
                 }
                 app.select(Some(name.clone()));
-                if let Some(i) = app.rows.borrow().iter().position(|r| r.0 == name) {
+                let at = app.rows.borrow().iter().position(|r| r.0 == name);
+                if let Some(i) = at {
                     if let Some(r) = app.list.row_at_index(i as i32) {
                         app.list.select_row(Some(&r));
                     }
