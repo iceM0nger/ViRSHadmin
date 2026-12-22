@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-12-22
+
 ### Added
 
 - **Updates from inside the app.** Once a day (Settings → Updates: every day, every week or never) ViRSHadmin looks for a new release on GitHub. When one is out, a glowing yellow **⬆ 0.1.32** mark shows at the top of the VM list; click it for what's new and **Update now**: it downloads the release, checks its SHA-256, installs it like `./install.sh` and offers **Restart** (running VMs aren't touched). A damaged download installs nothing. From a terminal: `virshadmin update --check` and `virshadmin update`. Works for copies installed in `~/.local`; a system-wide one says to use `sudo ./install.sh --system`
@@ -324,7 +326,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.31...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.32...HEAD
+[0.1.32]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.32
 [0.1.31]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.31
 [0.1.30]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.30
 [0.1.29]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.29
