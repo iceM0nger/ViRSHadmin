@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.33] - 2026-12-23
+
 ### Added
 
 - **Packaged copies leave updates to the package manager.** When pacman installed ViRSHadmin (under `/usr`, owned by a package), the update mark still tells you a new version is out, but says it comes with the system update, `pala -Syu`, instead of offering Update now; `virshadmin update` says the same
@@ -331,7 +333,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.32...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.33...HEAD
+[0.1.33]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.33
 [0.1.32]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.32
 [0.1.31]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.31
 [0.1.30]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.30
