@@ -94,6 +94,9 @@ virshadmin update --check    # is a newer release out?
 virshadmin update            # download, check and install it
 ```
 
+A copy installed from a package (the [frostlion] repo) never downloads anything itself: the mark
+says the update comes with the system update, `pala -Syu`.
+
 This works for copies installed in `~/.local` (`./install.sh`). A system-wide copy
 (`sudo ./install.sh --system`) is updated the same way by hand, with the new release's tarball;
 a copy run from a build folder is updated with `git pull` and `./install.sh`.
@@ -345,6 +348,11 @@ Then open `http://<server-ip>:8090`. The service file is `data/virshadmin-web.se
 Shortcuts: `Ctrl+N` new VM · `Ctrl+,` settings · `F5` refresh · `Alt+1…6` tabs · `Ctrl+Q` quit
 
 ## Build (Arch)
+On Arch or FrostLion OS, install from the [frostlion] repo and update with `pala -Syu`.
+<!-- TODO: the [frostlion] repo's address, once it's public (beta) -->
+
+From source:
+
 ```bash
 ./setup.sh              # checks what's needed, compiles, installs to ~/.local
 ```
@@ -367,6 +375,8 @@ Only the install step, from a build you already have:
 ./install.sh            # builds if needed, then installs to ~/.local (binary, launcher entry, icon)
 ```
 System-wide instead: `sudo ./install.sh --system` (to `/usr/local`, plus the web UI server service).
+For packages: `cargo build --release --locked`, then `DESTDIR="$pkgdir" ./install.sh --prefix /usr`
+(files only, nothing started; every release has a `vX.Y.Z` tag to build from).
 Remove with `./install.sh --uninstall` (add `--system` for the system-wide copy).
 After installing, ViRSHadmin shows up in your app launcher with its own icon, and the taskbar
 matches the window to it (`io.github.icem0nger.ViRSHadmin.desktop`).

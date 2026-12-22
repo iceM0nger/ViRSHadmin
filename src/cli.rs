@@ -86,6 +86,13 @@ fn update(args: &[String]) -> Result<String> {
         return Ok(format!("ViRSHadmin {} is up to date (newest release: {})", up::VERSION, r.version));
     }
     let head = format!("ViRSHadmin {} is available (this is {})\n\n{}\n", r.version, up::VERSION, up::plain_notes(&r.notes));
+    if up::managed() {
+        let msg = format!("{head}\nUpdate available: {}", up::MANAGED);
+        if check_only {
+            return Ok(msg);
+        }
+        bail!("{msg}");
+    }
     if check_only {
         return Ok(format!("{head}\nInstall it with: virshadmin update"));
     }

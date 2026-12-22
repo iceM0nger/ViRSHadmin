@@ -6,6 +6,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Packaged copies leave updates to the package manager.** When pacman installed ViRSHadmin (under `/usr`, owned by a package), the update mark still tells you a new version is out, but says it comes with the system update, `pala -Syu`, instead of offering Update now; `virshadmin update` says the same
+- **Packaging**: `DESTDIR="$pkgdir" ./install.sh --prefix /usr` puts the files into a package folder (the web UI service and sysusers file under `/usr/lib`, the license under `/usr/share/licenses`) without starting anything; builds use `cargo build --release --locked`
+
 ## [0.1.32] - 2026-12-22
 
 ### Added

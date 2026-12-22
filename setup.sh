@@ -79,7 +79,7 @@ fi
 
 # ---------------------------------------------------------------- 2. compile
 step "Compiling (release build, the first time takes a few minutes)"
-cargo build --release
+cargo build --release --locked
 ok "built target/release/virshadmin ($(du -h target/release/virshadmin | cut -f1))"
 
 # ---------------------------------------------------------------- 3. install

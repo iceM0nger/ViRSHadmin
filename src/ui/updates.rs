@@ -62,6 +62,11 @@ fn show(app: &App) {
     if offered {
         m.button.set_label(&format!("⬆ {v}"));
         m.notes.set_text(&format!("ViRSHadmin {v} (this is {})\n\n{}", up::VERSION, up::plain_notes(&notes)));
+        if up::managed() {
+            // the package manager updates this copy: say how, offer nothing to install
+            m.install.set_visible(false);
+            m.say(&format!("Update available: {}.", up::MANAGED));
+        }
     }
 }
 
@@ -228,7 +233,9 @@ pub fn settings_group(app: &Rc<App>) -> adw::PreferencesGroup {
             } else if c.update_last > 0 {
                 s.push_str(" · up to date");
             }
-            if let Err(e) = up::own_prefix() {
+            if up::managed() {
+                s.push_str(&format!("\nInstalled as a package: {}", up::MANAGED));
+            } else if let Err(e) = up::own_prefix() {
                 s.push_str(&format!("\nCan't update itself: {e:#}"));
             }
             last.set_subtitle(&glib::markup_escape_text(&s));

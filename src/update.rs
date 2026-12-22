@@ -103,20 +103,57 @@ pub fn due(interval: &str, last: u64, now: u64) -> bool {
 }
 
 /// The ~/.local install this program runs from, or why it can't update itself.
+/// What the update button says for a copy the package manager installed.
+pub const MANAGED: &str = "it comes with the system update. Run pala -Syu";
+
+/// This program's file. After an update the running file was replaced and Linux
+/// calls it "… (deleted)".
+fn own_exe() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("finding this program")?;
+    let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)").to_string());
+    Ok(exe.canonicalize().unwrap_or(exe))
+}
+
+/// A copy under /usr (not /usr/local) that a package owns: the package manager
+/// updates it, so the app never downloads or installs anything itself.
+pub fn is_managed(exe: &Path, owned: impl Fn(&Path) -> bool) -> bool {
+    exe.starts_with("/usr") && !exe.starts_with("/usr/local") && owned(exe)
+}
+
+fn owned_by_package(path: &Path) -> bool {
+    Command::new("pacman")
+        .arg("-Qqo")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Whether the package manager installed this copy (asked once per run).
+pub fn managed() -> bool {
+    static M: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *M.get_or_init(|| own_exe().is_ok_and(|e| is_managed(&e, owned_by_package)))
+}
+
 pub fn own_prefix() -> Result<PathBuf> {
+    if managed() {
+        bail!("this copy came with a package: {MANAGED}");
+    }
     let home = dirs::home_dir().ok_or_else(|| anyhow!("no home folder"))?;
     let prefix = home.join(".local");
-    let exe = std::env::current_exe().context("finding this program")?;
-    // after an update the running file was replaced: Linux calls it "… (deleted)"
-    let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)").to_string());
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = own_exe()?;
     let bin = prefix.join("bin").join("virshadmin");
     let bin = bin.canonicalize().unwrap_or(bin);
     if exe == bin {
         return Ok(prefix);
     }
-    if exe.starts_with("/usr") {
+    if exe.starts_with("/usr/local") {
         bail!("this copy is installed system-wide ({}): update it with sudo ./install.sh --system from the new release", exe.display());
+    }
+    if exe.starts_with("/usr") {
+        bail!("this copy is in {} and no package owns it: update it the way it was put there", exe.display());
     }
     bail!("this copy runs from {} (a build folder?), not from {}: install it with ./install.sh to update it here", exe.display(), bin.display())
 }
@@ -212,6 +249,11 @@ mod tests {
         assert!(parse_release(r#"{"message":"Not Found"}"#).unwrap_err().to_string().contains("Not Found"));
         assert!(parse_release(r#"{"tag_name":"v1","assets":[]}"#).is_err());
         assert!(due("daily", 0, 90_000) && !due("daily", 10_000, 90_000) && !due("off", 0, u64::MAX));
+        let owned = |_: &Path| true;
+        assert!(is_managed(Path::new("/usr/bin/virshadmin"), owned));
+        assert!(!is_managed(Path::new("/usr/local/bin/virshadmin"), owned));
+        assert!(!is_managed(Path::new("/home/u/.local/bin/virshadmin"), owned));
+        assert!(!is_managed(Path::new("/usr/bin/virshadmin"), |_: &Path| false));
         assert!(file_name("https://x/virshadmin-0.1.32-x86_64-linux.tar.gz").is_ok() && file_name("https://x/a b").is_err());
     }
 }
