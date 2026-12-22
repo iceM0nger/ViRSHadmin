@@ -79,6 +79,27 @@ Don't call `virsh` from a hook: libvirt waits for the hook to finish, so calling
 hang it. ViRSHadmin warns when a script does. To have the `default` network up, run
 `sudo virsh net-autostart default` once instead.
 
+## VM commands
+Start and stop VMs from a terminal or a script, without opening the window. They do the same
+as the app's buttons, on the connection given with `-c` / `--uri` (else the one the app used
+last, else `qemu:///system`):
+
+```bash
+virshadmin list                      # every VM with its state, CPUs and memory
+virshadmin start frostlion-gpu
+virshadmin shutdown frostlion-gpu    # ask the guest (ACPI)
+virshadmin reboot frostlion-gpu
+virshadmin stop frostlion-gpu        # force off
+virshadmin reset frostlion-gpu
+virshadmin suspend frostlion-gpu     # pause
+virshadmin resume frostlion-gpu
+virshadmin -c pve://pve start 140    # Proxmox guests by ID or name
+```
+
+Start is refused while one of the VM's disks is mounted on this PC (Devices tab). Starting a VM
+that already runs, or stopping one that's off, just says so. The exit code is 0 when it worked
+(or there was nothing to do), 1 when it failed and 2 for a typo in the command.
+
 ## Proxmox VE
 ViRSHadmin can show a Proxmox VE server next to your libvirt hosts. Menu → **Add connection…** →
 **Proxmox VE server (SSH)**, then the host: its name, IP or an alias from `~/.ssh/config`. That

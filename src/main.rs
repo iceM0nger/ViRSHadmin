@@ -1,4 +1,5 @@
 mod backend;
+mod cli;
 mod config;
 mod diskio;
 mod domxml;
@@ -39,6 +40,8 @@ Web options (override Settings):
   --config DIR            keep settings in DIR instead of ~/.config/virshadmin
   --set-password          set the web UI password (asks for it; empty removes it), then exit
 
+  -c, --uri URI           also picks the connection for the VM commands below
+
   -h, --help              this help
   -V, --version           version
 ";
@@ -51,6 +54,8 @@ struct Cli {
     port: Option<u16>,
     lan: bool,
     uri: Option<String>,
+    /// a VM command (list, start …) and its arguments
+    cmd: Option<(String, Vec<String>)>,
 }
 
 fn die(msg: &str) -> ! {
@@ -68,7 +73,7 @@ fn parse_cli() -> Cli {
         let args: Vec<String> = std::env::args().skip(2).collect();
         vdisk::helper_main(&args);
     }
-    let mut c = Cli { web_only: false, no_web: false, hidden: false, set_password: false, port: None, lan: false, uri: None };
+    let mut c = Cli { web_only: false, no_web: false, hidden: false, set_password: false, port: None, lan: false, uri: None, cmd: None };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -87,14 +92,16 @@ fn parse_cli() -> Cli {
                 unsafe { std::env::set_var("VIRSHADMIN_CONFIG_DIR", d) };
             }
             "-h" | "--help" => {
-                print!("{HELP}");
+                print!("{HELP}\n{}", cli::HELP);
                 std::process::exit(0);
             }
             "-V" | "--version" => {
                 println!("virshadmin {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
-            other => die(&format!("unknown option: {other}\n\n{HELP}")),
+            w if c.cmd.is_none() && cli::is_command(w) => c.cmd = Some((w.to_string(), Vec::new())),
+            w if !w.starts_with('-') && c.cmd.is_some() => c.cmd.as_mut().unwrap().1.push(w.to_string()),
+            other => die(&format!("unknown option or command: {other} (virshadmin --help lists them)")),
         }
     }
     c
@@ -193,6 +200,9 @@ fn main() -> gtk::glib::ExitCode {
     // libvirt prints every error to stderr by default; we show them as toasts instead
     virt::error::clear_error_callback();
     let mut cli = parse_cli();
+    if let Some((cmd, args)) = cli.cmd.take() {
+        std::process::exit(cli::run(&cmd, &args, cli.uri.clone()));
+    }
     if cli.set_password {
         run_set_password();
     }
