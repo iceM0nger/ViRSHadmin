@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use crate::backend::{Action, Backend, VmState};
 use crate::pve::{Power, Pve};
 
-pub const COMMANDS: &[&str] = &["list", "start", "shutdown", "reboot", "stop", "reset", "suspend", "resume"];
+pub const COMMANDS: &[&str] = &["update", "list", "start", "shutdown", "reboot", "stop", "reset", "suspend", "resume"];
 
 pub const HELP: &str = "\
 VM commands (no window; use -c/--uri for another connection):
@@ -19,6 +19,10 @@ VM commands (no window; use -c/--uri for another connection):
   virshadmin suspend NAME         pause
   virshadmin resume NAME          resume a paused VM
   Proxmox guests by name or ID:   virshadmin -c pve://HOST start 140
+
+Updates:
+  virshadmin update --check       is a newer release out?
+  virshadmin update               download, check and install it (copies in ~/.local)
 ";
 
 pub fn is_command(w: &str) -> bool {
@@ -32,6 +36,18 @@ fn uri(given: Option<String>) -> String {
 
 /// Run one command; exit code 0 on success, 1 on failure, 2 on bad use.
 pub fn run(cmd: &str, args: &[String], given_uri: Option<String>) -> i32 {
+    if cmd == "update" {
+        return match update(args) {
+            Ok(m) => {
+                println!("{m}");
+                0
+            }
+            Err(e) => {
+                eprintln!("virshadmin: {e:#}");
+                1
+            }
+        };
+    }
     let uri = uri(given_uri);
     let r = if crate::pve::is_pve(&uri) { run_pve(cmd, args, &uri) } else { run_libvirt(cmd, args, &uri) };
     match r {
@@ -46,6 +62,41 @@ pub fn run(cmd: &str, args: &[String], given_uri: Option<String>) -> i32 {
             1
         }
     }
+}
+
+fn update(args: &[String]) -> Result<String> {
+    use crate::update as up;
+    let check_only = match args {
+        [] => false,
+        [a] if a == "--check" => true,
+        _ => bail!("use: virshadmin update [--check]"),
+    };
+    let r = up::latest();
+    let mut cfg = crate::config::Config::load();
+    cfg.update_last = up::now();
+    cfg.update_error = r.as_ref().err().map(|e| format!("{e:#}")).unwrap_or_default();
+    if let Ok(r) = &r {
+        let newer = up::is_newer(&r.version, up::VERSION);
+        cfg.update_version = if newer { r.version.clone() } else { String::new() };
+        cfg.update_notes = if newer { r.notes.clone() } else { String::new() };
+    }
+    cfg.save();
+    let r = r?;
+    if !up::is_newer(&r.version, up::VERSION) {
+        return Ok(format!("ViRSHadmin {} is up to date (newest release: {})", up::VERSION, r.version));
+    }
+    let head = format!("ViRSHadmin {} is available (this is {})\n\n{}\n", r.version, up::VERSION, up::plain_notes(&r.notes));
+    if check_only {
+        return Ok(format!("{head}\nInstall it with: virshadmin update"));
+    }
+    println!("{head}");
+    println!("Downloading and checking {} …", r.tarball.rsplit('/').next().unwrap_or(""));
+    let out = up::install(&r)?;
+    let mut cfg = crate::config::Config::load();
+    cfg.update_version.clear();
+    cfg.update_notes.clear();
+    cfg.save();
+    Ok(format!("{}\nUpdated to {}. Restart ViRSHadmin if it's open (tray icon → Quit, then start it again).", out.lines().next().unwrap_or(""), r.version))
 }
 
 fn one_name<'a>(cmd: &str, args: &'a [String]) -> Result<&'a str> {

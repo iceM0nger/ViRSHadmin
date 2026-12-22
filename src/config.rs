@@ -40,6 +40,24 @@ pub struct Config {
     /// closing the window hides it to the tray (when there is a tray)
     #[serde(default = "yes")]
     pub close_to_tray: bool,
+    /// look for new releases: "off" | "daily" | "weekly"
+    #[serde(default = "daily")]
+    pub update_interval: String,
+    /// when it last looked (seconds since 1970)
+    #[serde(default)]
+    pub update_last: u64,
+    /// the newest release seen and its notes ("" = none newer than this build)
+    #[serde(default)]
+    pub update_version: String,
+    #[serde(default)]
+    pub update_notes: String,
+    /// what the last check said when it failed
+    #[serde(default)]
+    pub update_error: String,
+}
+
+fn daily() -> String {
+    "daily".into()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -94,11 +112,18 @@ pub fn path_display() -> String {
 }
 
 impl Config {
+    /// A new config: the serde defaults (banner, close to tray, web UI on, daily
+    /// update check), which `Default` would all turn off.
+    pub fn fresh() -> Self {
+        serde_json::from_str(r#"{"connections":[]}"#).expect("config defaults")
+    }
+
     pub fn load() -> Self {
         let mut c: Config = std::fs::read(path())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+            // no file yet: the serde defaults (banner, close to tray, web UI on)
+            .unwrap_or_else(Config::fresh);
         if c.connections.is_empty() {
             c.connections = vec![
                 Conn { name: "Local (system)".into(), uri: "qemu:///system".into() },
@@ -128,4 +153,14 @@ impl Config {
 pub fn ssh_uri(user: &str, host: &str, session: bool) -> String {
     let who = if user.trim().is_empty() { host.trim().to_string() } else { format!("{}@{}", user.trim(), host.trim()) };
     format!("qemu+ssh://{who}/{}", if session { "session" } else { "system" })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fresh_config_has_the_defaults() {
+        let c = super::Config::fresh();
+        assert!(c.show_banner && c.close_to_tray && c.web.enabled);
+        assert_eq!(c.update_interval, "daily");
+    }
 }

@@ -1,6 +1,7 @@
 //! Main window: connection picker + VM list on the left, VM details on the right.
 
 pub mod banner;
+mod updates;
 pub mod dialogs;
 pub mod disk_row;
 pub mod graph;
@@ -104,6 +105,9 @@ pub struct App {
     /// "still running in the tray" note shown once per run
     pub told_tray: Cell<bool>,
     pub banner: banner::Banner,
+    pub updates: updates::UpdateMark,
+    /// Settings → Updates refreshes its "Last check" row through this while open
+    pub updates_changed: RefCell<Option<Box<dyn Fn()>>>,
     /// this start was counted for the NEW BUILD marker
     pub run_counted: Cell<bool>,
     /// live host numbers for the Info tab's graphs
@@ -687,7 +691,7 @@ pub fn build(application: &adw::Application) {
     // before any window exists, so every window picks the icon up
     let icon_dir = settings::register_icon();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("{CSS}{}{}{}", banner::CSS, graph::CSS, icons::CSS));
+    provider.load_from_string(&format!("{CSS}{}{}{}{}", banner::CSS, graph::CSS, icons::CSS, updates::CSS));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("display"),
         &provider,
@@ -731,6 +735,9 @@ pub fn build(application: &adw::Application) {
     let side_header = adw::HeaderBar::builder().show_title(false).build();
     side_header.pack_start(&new_vm_btn);
     side_header.pack_end(&menu_btn);
+    // the UPDATE mark: in the header so it shows with the banner hidden too
+    let updates = updates::new();
+    side_header.pack_end(&updates.button);
 
     let conn_box = gtk::Box::builder().margin_start(12).margin_end(12).margin_bottom(6).build();
     conn_box.append(&conn_drop);
@@ -827,10 +834,13 @@ pub fn build(application: &adw::Application) {
         tray: RefCell::new(None),
         told_tray: Cell::new(false),
         banner,
+        updates,
+        updates_changed: RefCell::new(None),
         run_counted: Cell::new(false),
         sampler: RefCell::new(crate::hoststats::Sampler::new()),
     });
     app.vm.wire(&app);
+    updates::init(&app);
 
     // ---- signals
     {

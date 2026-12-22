@@ -18,6 +18,7 @@ mod pve_info;
 mod vminfo;
 mod vmstats;
 mod ui;
+mod update;
 mod web;
 
 use std::io::{BufRead, IsTerminal, Write};
@@ -100,6 +101,8 @@ fn parse_cli() -> Cli {
                 std::process::exit(0);
             }
             w if c.cmd.is_none() && cli::is_command(w) => c.cmd = Some((w.to_string(), Vec::new())),
+            // a command's own options: virshadmin update --check
+            w if c.cmd.as_ref().is_some_and(|(cmd, _)| cmd == "update") && w == "--check" => c.cmd.as_mut().unwrap().1.push(w.to_string()),
             w if !w.starts_with('-') && c.cmd.is_some() => c.cmd.as_mut().unwrap().1.push(w.to_string()),
             other => die(&format!("unknown option or command: {other} (virshadmin --help lists them)")),
         }

@@ -6,6 +6,14 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Updates from inside the app.** Once a day (Settings → Updates: every day, every week or never) ViRSHadmin looks for a new release on GitHub. When one is out, a glowing yellow **⬆ 0.1.32** mark shows at the top of the VM list; click it for what's new and **Update now**: it downloads the release, checks its SHA-256, installs it like `./install.sh` and offers **Restart** (running VMs aren't touched). A damaged download installs nothing. From a terminal: `virshadmin update --check` and `virshadmin update`. Works for copies installed in `~/.local`; a system-wide one says to use `sudo ./install.sh --system`
+
+### Fixed
+
+- **A brand-new setup started with the banner, close to tray and the web UI turned off**, although they're meant to be on by default (only an existing settings file got them)
+
 ## [0.1.31] - 2026-12-22
 
 ### Added

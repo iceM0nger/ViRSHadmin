@@ -79,6 +79,25 @@ Don't call `virsh` from a hook: libvirt waits for the hook to finish, so calling
 hang it. ViRSHadmin warns when a script does. To have the `default` network up, run
 `sudo virsh net-autostart default` once instead.
 
+## Updates
+ViRSHadmin looks for a new release once a day (Settings → **Updates**: every day, every week or
+never; **Check now** looks right away). When one is out, a glowing yellow **⬆ version** mark
+shows at the top of the VM list. Click it to read what's new, then **Update now**: it downloads
+the release, checks its SHA-256 against the release's, installs it the same way `./install.sh`
+does and offers **Restart ViRSHadmin**. Running VMs keep running. If the download is damaged
+nothing is installed.
+
+From a terminal:
+
+```bash
+virshadmin update --check    # is a newer release out?
+virshadmin update            # download, check and install it
+```
+
+This works for copies installed in `~/.local` (`./install.sh`). A system-wide copy
+(`sudo ./install.sh --system`) is updated the same way by hand, with the new release's tarball;
+a copy run from a build folder is updated with `git pull` and `./install.sh`.
+
 ## VM commands
 Start and stop VMs from a terminal or a script, without opening the window. They do the same
 as the app's buttons, on the connection given with `-c` / `--uri` (else the one the app used

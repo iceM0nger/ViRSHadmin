@@ -189,8 +189,13 @@ pub fn show(app: &Rc<App>) {
 
     page.add(&background_group(app, &dialog));
     page.add(&web_group(app, &dialog));
+    page.add(&super::updates::settings_group(app));
 
     dialog.add(&page);
+    {
+        let app = app.clone();
+        dialog.connect_closed(move |_| *app.updates_changed.borrow_mut() = None);
+    }
     dialog.present(Some(&app.window));
     {
         let d = dialog.clone();
