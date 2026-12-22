@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-22
+
 ### Added
 
 - **VM commands from the terminal**: `virshadmin list`, `start`, `shutdown`, `reboot`, `stop` (force off), `reset`, `suspend` and `resume` NAME, without opening the window — e.g. `virshadmin start frostlion-gpu`. They work on libvirt and Proxmox connections (`-c pve://host start 140`, by ID or name), refuse to start a VM whose disk is mounted on this PC, say "already running" / "already off" instead of failing, and return exit codes for scripts
@@ -314,7 +316,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.31
 [0.1.30]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.30
 [0.1.29]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.29
 [0.1.28]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.28
