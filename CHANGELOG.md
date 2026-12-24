@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-24
+
 ### Fixed
 
 - **Choosing where to save a new disk refused a new name** ("The file … could not be found"). The folder button now opens a normal **save as** window: go to a folder, type a name like `FL_OS`, and the disk is saved there as `FL_OS.qcow2`
@@ -377,7 +379,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.2
 [0.2.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.1
 [0.1.35]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.35
 [0.1.34]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.34
