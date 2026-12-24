@@ -15,13 +15,28 @@ ViRSHadmin is a libvirt VM manager in GTK4 + libadwaita, made so you never have 
 (It's still there in the **XML** tab, for when you want it.) It also has a **web UI**, so you can
 manage your VMs from a phone or another PC.
 
-**[Install and update](#install-and-update)** · [Features](#features) · [VM commands](#vm-commands) ·
+**[Install and update](#install-and-update)** · [Screenshots](#screenshots) · [Features](#features) · [VM commands](#vm-commands) ·
 [Proxmox VE](#proxmox-ve) · [Web UI](#web-ui) · [Build from source](#build-arch) ·
 [Changelog](CHANGELOG.md)
 
 <p align="center">
   <img src="assets/screenshot-info.png" alt="ViRSHadmin Info tab: live per-core load by CCD, CPU, power, memory, temperatures, network, disks and a card per GPU" width="100%">
   <br><sub>The Info tab: live graphs of the PC it runs on (dark theme)</sub>
+</p>
+
+## Screenshots
+
+| | |
+|:---:|:---:|
+| <img src="assets/screenshot-overview.jpg" alt="Overview tab of a running VM: state, CPU usage, memory, IP address" width="100%"><br><sub>Overview: state, load, memory and IP address</sub> | <img src="assets/screenshot-hardware.jpg" alt="Hardware tab: name, vCPUs, threads per core, CPU model and memory" width="100%"><br><sub>Hardware: CPU and memory without the XML</sub> |
+| <img src="assets/screenshot-devices.jpg" alt="Devices tab: disks, CD/DVD, network, passthrough and shared folders" width="100%"><br><sub>Devices: disks, network, passthrough, shared folders</sub> | <img src="assets/screenshot-new-vm.jpg" alt="New virtual machine window: name, operating system, ISO, resources and storage" width="100%"><br><sub>A new VM in one window</sub> |
+
+**Web UI**, in a browser and on a phone:
+
+<p align="center">
+  <img src="assets/screenshot-web.jpg" alt="Web UI in a desktop browser" width="54%">
+  <img src="assets/screenshot-web-phone-list.jpg" alt="Web UI on a phone: the list of VMs" width="19%">
+  <img src="assets/screenshot-web-phone-vm.jpg" alt="Web UI on a phone: one VM with its power buttons" width="19%">
 </p>
 
 ## Install and update
