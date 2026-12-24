@@ -364,8 +364,11 @@ pub fn add_connection(app: &Rc<App>) {
 // ------------------------------------------------------------------ delete / snapshots
 
 pub fn delete_vm(app: &Rc<App>, name: &str) {
+    // the list shows titles, cut short when long: name the VM in full here
+    let title = app.summary(name).map(|v| v.title).filter(|t| !t.is_empty() && t != name);
+    let shown = title.map(|t| format!("{t} ({name})")).unwrap_or_else(|| name.to_string());
     let d = adw::AlertDialog::new(
-        Some(&format!("Delete {name}?")),
+        Some(&format!("Delete {shown}?")),
         Some("The VM definition, its snapshots and UEFI variables are removed. A running VM is forced off first."),
     );
     let storage = gtk::CheckButton::with_label("Also delete its disk images (only images inside storage pools)");
@@ -382,12 +385,17 @@ pub fn delete_vm(app: &Rc<App>, name: &str) {
             return;
         }
         let (n, with) = (name.clone(), storage.is_active());
+        let gone = name.clone();
         app2.run(
             move |b| b.delete_vm(&n, with),
-            |app, r| match r {
+            move |app, r| match r {
                 Ok(removed) => {
-                    app.toast(&if removed.is_empty() { "VM deleted".to_string() } else { format!("VM deleted; removed {}", removed.join(", ")) });
-                    app.select(None);
+                    // "path (why it was kept)" or just the path of a deleted image
+                    let removed: Vec<String> = removed.into_iter().map(|p| if p.ends_with(')') { p } else { format!("removed {p}") }).collect();
+                    app.toast(&if removed.is_empty() { "VM deleted".to_string() } else { format!("VM deleted; {}", removed.join(", ")) });
+                    if app.selected.borrow().as_deref() == Some(gone.as_str()) {
+                        app.select(None);
+                    }
                     app.refresh();
                 }
                 Err(e) => app.error("Delete failed", &e),

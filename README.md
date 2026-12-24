@@ -142,7 +142,7 @@ Remove ViRSHadmin with `./install.sh --uninstall`.
 - **Snapshots**: take, revert, delete
 - **Proxmox VE servers** as a connection (`pve://host`, over SSH): every VM and LXC container in the sidebar with live state, CPU and memory; a page per guest with the same tabs as a local VM (Info, Overview, Hardware, Devices, Snapshots, Stats, Config); **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop**; a **Console** for VMs (SPICE or VNC) and a **Shell** for containers. See [Proxmox VE](#proxmox-ve)
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI)
-- Delete a VM, optionally with its disk images
+- Delete a VM from the trash button in the list or the VM's menu, optionally with its disk images (a disk another VM uses is kept)
 - Light / dark / follow-system theme, saved between runs
 - **Web UI** in any browser, running alongside the app or on its own (`virshadmin --web`)
 - **Tray icon**: closing the window keeps ViRSHadmin and its web UI running; **Start with the desktop** brings it up at login

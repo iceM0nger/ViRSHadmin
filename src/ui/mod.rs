@@ -97,6 +97,8 @@ pub struct App {
     /// bumped on every reconnect so late results from the old connection are dropped
     pub generation: Cell<u64>,
     pub refreshing: Cell<bool>,
+    /// the last refresh failed and the user was told
+    pub refresh_failed: Cell<bool>,
     pub cpu: RefCell<HashMap<String, (u64, Instant, f64)>>,
     pub vm: vm_page::VmPage,
     pub web: RefCell<Option<crate::web::WebHandle>>,
@@ -125,10 +127,26 @@ impl App {
         let generation = self.generation.get();
         let app = self.clone();
         glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || f(&b))
-                .await
-                .unwrap_or_else(|_| Err(anyhow!("worker thread panicked")));
+            // libvirt restarting closes our connection: open a new one before
+            // doing the work, or everything fails until the app is restarted
+            let (r, fresh) = gio::spawn_blocking(move || {
+                if b.alive() {
+                    return (f(&b), None);
+                }
+                match Backend::open(&b.uri) {
+                    Ok(n) => {
+                        let n = Arc::new(n);
+                        (f(&n), Some(n))
+                    }
+                    Err(err) => (Err(err.context("the connection to libvirt was lost")), None),
+                }
+            })
+            .await
+            .unwrap_or_else(|_| (Err(anyhow!("worker thread panicked")), None));
             if app.generation.get() == generation {
+                if let Some(n) = fresh {
+                    *app.backend.borrow_mut() = Some(n);
+                }
                 done(&app, r);
             }
         });
@@ -525,8 +543,16 @@ impl App {
             |app, r| {
                 app.refreshing.set(false);
                 match r {
-                    Ok(vms) => app.apply_list(vms),
-                    Err(err) => app.error("Refreshing VMs failed", &err),
+                    Ok(vms) => {
+                        app.refresh_failed.set(false);
+                        app.apply_list(vms)
+                    }
+                    // say it once, not on every refresh until libvirt is back
+                    Err(err) => {
+                        if !app.refresh_failed.replace(true) {
+                            app.error("Refreshing VMs failed", &err)
+                        }
+                    }
                 }
             },
         );
@@ -586,6 +612,23 @@ impl App {
                 let b = gtk::Box::builder().spacing(12).css_classes(["vm-row"]).build();
                 b.append(&dot);
                 b.append(&text);
+                // Proxmox guests can't be deleted from here
+                if self.pve.borrow().is_none() {
+                    text.set_hexpand(true);
+                    let del = gtk::Button::builder()
+                        .icon_name("user-trash-symbolic")
+                        .tooltip_text(format!("Delete {}…", if v.title.is_empty() { &v.name } else { &v.title }))
+                        .valign(gtk::Align::Center)
+                        .css_classes(["flat", "circular"])
+                        .build();
+                    let (app, vm) = (Rc::downgrade(self), v.name.clone());
+                    del.connect_clicked(move |_| {
+                        if let Some(app) = app.upgrade() {
+                            dialogs::delete_vm(&app, &vm)
+                        }
+                    });
+                    b.append(&del);
+                }
                 let row = gtk::ListBoxRow::builder().child(&b).build();
                 self.list.append(&row);
                 rows.push((v.name.clone(), Row { dot, name, sub }));
@@ -782,8 +825,8 @@ pub fn build(application: &adw::Application) {
     let split = adw::NavigationSplitView::builder()
         .sidebar(&sidebar_page)
         .content(&content_page)
-        .min_sidebar_width(260.0)
-        .max_sidebar_width(340.0)
+        .min_sidebar_width(270.0)
+        .max_sidebar_width(380.0)
         .build();
 
     let toasts = adw::ToastOverlay::new();
@@ -827,6 +870,7 @@ pub fn build(application: &adw::Application) {
         new_vm_btn: new_vm_btn.clone(),
         generation: Cell::new(0),
         refreshing: Cell::new(false),
+        refresh_failed: Cell::new(false),
         cpu: RefCell::new(HashMap::new()),
         vm,
         web: RefCell::new(None),

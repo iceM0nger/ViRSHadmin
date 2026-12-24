@@ -6,6 +6,16 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A delete button on every VM in the list.** It asks first, showing the VM's full title and name, and can delete the disk images too. Proxmox guests don't have it
+
+### Fixed
+
+- **Everything failed with "client socket is closed" after libvirt restarted**, deleting a VM included, until ViRSHadmin was started again. The window now reconnects by itself, and says once, not on every refresh, when libvirt can't be reached
+- **Deleting a VM with its disks skipped disks set up as pool + volume**; they're deleted now
+- The VM is now removed before its disks, so a refused delete no longer leaves a VM without its disks, and the message gives libvirt's real reason. A disk another VM also uses is kept
+
 ## [0.1.33] - 2026-12-23
 
 ### Added

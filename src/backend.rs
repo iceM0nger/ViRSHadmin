@@ -427,32 +427,67 @@ impl Backend {
         Ok(())
     }
 
+    /// Is the connection still usable? libvirt only notices a closed socket when
+    /// it is used, so ask the daemon something small instead of trusting is_alive.
+    pub fn alive(&self) -> bool {
+        self.conn.is_alive().unwrap_or(false) && self.conn.lib_version().is_ok()
+    }
+
+    /// The storage volume behind a disk, given as a path or as pool + volume.
+    fn disk_volume(&self, disk: &domxml::Disk) -> Option<StorageVol> {
+        if disk.kind == "volume" {
+            let (pool, vol) = disk.source.split_once('/')?;
+            return self.conn.lookup_storage_pool_by_name(pool).ok()?.lookup_storage_vol_by_name(vol).ok();
+        }
+        self.conn.lookup_storage_vol_by_path(&disk.source).ok()
+    }
+
+    /// Where a disk's image is; its source as written when no pool knows it.
+    fn disk_path(&self, disk: &domxml::Disk) -> String {
+        self.disk_volume(disk).and_then(|v| v.path().ok()).unwrap_or_else(|| disk.source.clone())
+    }
+
+    /// Delete a VM. The VM goes first and its disks after, so a refused delete
+    /// never leaves a VM without its disks.
     pub fn delete_vm(&self, name: &str, with_storage: bool) -> Result<Vec<String>> {
         let d = self.dom(name)?;
-        let cfg = domxml::read(&domxml::parse(&self.xml(name)?)?);
-        if d.is_active().unwrap_or(false) {
-            let _ = d.destroy();
-        }
-        let mut removed = Vec::new();
+        let mut disks = Vec::new();
         if with_storage {
-            for disk in cfg.disks.iter().filter(|x| x.device == "disk" && !x.source.is_empty()) {
-                match self.conn.lookup_storage_vol_by_path(&disk.source) {
-                    Ok(vol) => {
-                        vol.delete(0).map_err(e).with_context(|| format!("deleting {}", disk.source))?;
-                        removed.push(disk.source.clone());
-                    }
-                    Err(_) => removed.push(format!("{} (not in a storage pool, left alone)", disk.source)),
-                }
+            let cfg = domxml::read(&domxml::parse(&self.xml(name)?)?);
+            let mut shared = std::collections::HashSet::new();
+            for other in self.list_vms()?.iter().filter(|v| v.name != name) {
+                let xml = self.xml(&other.name).with_context(|| format!("checking whether {} uses the same disks", other.name))?;
+                let c = domxml::read(&domxml::parse(&xml)?);
+                shared.extend(c.disks.iter().filter(|x| !x.source.is_empty()).map(|x| self.disk_path(x)));
             }
+            for disk in cfg.disks.iter().filter(|x| x.device == "disk" && !x.source.is_empty()) {
+                let path = self.disk_path(disk);
+                let used = shared.contains(&path);
+                disks.push((path, used, self.disk_volume(disk)));
+            }
+        }
+        if d.is_active().map_err(e)? {
+            d.destroy().map_err(e).context("forcing it off")?;
         }
         let flags = sys::VIR_DOMAIN_UNDEFINE_MANAGED_SAVE
             | sys::VIR_DOMAIN_UNDEFINE_SNAPSHOTS_METADATA
             | sys::VIR_DOMAIN_UNDEFINE_NVRAM
             | sys::VIR_DOMAIN_UNDEFINE_CHECKPOINTS_METADATA;
-        if d.undefine_flags(flags).is_err() {
-            d.undefine().map_err(e)?;
+        if let Err(first) = d.undefine_flags(flags) {
+            // drivers without these flags; if that fails too, the first error is the real one
+            d.undefine().map_err(|_| e(first))?;
         }
-        Ok(removed)
+        Ok(disks
+            .into_iter()
+            .map(|(path, used, vol)| match vol {
+                _ if used => format!("{path} (another VM uses it, left alone)"),
+                None => format!("{path} (not in a storage pool, left alone)"),
+                Some(v) => match v.delete(0) {
+                    Ok(_) => path,
+                    Err(err) => format!("{path} (could not be deleted: {})", err.message()),
+                },
+            })
+            .collect())
     }
 
     /// Swap CD media in the saved config and, if the VM is running, live too.
@@ -853,6 +888,32 @@ mod tests {
         assert_eq!(u.name, "Sony Corp. Wireless Headset");
         let hub = "<device><capability type='usb_device'><bus>1</bus><device>1</device><product id='0x0002'>2.0 root hub</product><vendor id='0x1d6b'>Linux Foundation</vendor></capability></device>";
         assert!(parse_usb_nodedev(hub).is_none());
+    }
+
+    /// Disks given as pool + volume are deleted too, and one another VM uses is kept.
+    #[test]
+    fn delete_vm_with_pool_volumes() {
+        let b = Backend::open("test:///default").unwrap();
+        assert!(b.alive());
+        let pool = b.pools().unwrap()[0].name.clone();
+        let own = b.create_volume(&pool, "own.qcow2", 1, "qcow2").unwrap();
+        let both = b.create_volume(&pool, "both.qcow2", 1, "qcow2").unwrap();
+        let vm = |name: &str, disks: &str| {
+            let xml = format!("<domain type='test'><name>{name}</name><memory>65536</memory><os><type>hvm</type></os><devices>{disks}</devices></domain>");
+            b.define("", &xml).unwrap();
+        };
+        let vol = |v: &str, dev: &str| format!("<disk type='volume' device='disk'><source pool='{pool}' volume='{v}'/><target dev='{dev}'/></disk>");
+        vm("one", &(vol("own.qcow2", "vda") + &vol("both.qcow2", "vdb")));
+        vm("two", &format!("<disk type='file' device='disk'><source file='{both}'/><target dev='vda'/></disk>"));
+
+        let said = b.delete_vm("one", true).unwrap();
+        assert_eq!(said[0], own);
+        assert!(said[1].contains("another VM uses it"), "{said:?}");
+        assert!(b.conn.lookup_storage_vol_by_path(&own).is_err());
+        assert!(b.conn.lookup_storage_vol_by_path(&both).is_ok());
+        // now nobody else uses it
+        assert_eq!(b.delete_vm("two", true).unwrap(), vec![both.clone()]);
+        assert!(b.conn.lookup_storage_vol_by_path(&both).is_err());
     }
 
     #[test]
