@@ -1,6 +1,6 @@
 [package]
 name = "virshadmin"
-version = "0.1.35"
+version = "0.2.1"
 edition = "2024"
 description = "libvirt VM manager in GTK4 + libadwaita, without the XML pain"
 license = "MIT"

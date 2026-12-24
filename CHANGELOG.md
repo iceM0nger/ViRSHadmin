@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
 ### Added
 
 - **NEW BUILD: updates like in DLSS5-VKLayer Enhanced, no terminal needed.** When a release is out, the glowing **NEW BUILD** mark in the banner says "0.2.1 available", the tray icon blinks with a yellow badge, the taskbar button gets a badge and a desktop notification tells you. Click the mark: what's new, **Check now** and **Update now**, which downloads, checks and installs the release and **restarts ViRSHadmin by itself**. While a disk job, a Proxmox task or an open form is under way it waits, and shows **Restart ViRSHadmin** instead
@@ -369,7 +371,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.35...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.1
 [0.1.35]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.35
 [0.1.34]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.34
 [0.1.33]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.33
