@@ -6,6 +6,17 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Choose where a new disk is saved.** New VM and Add storage have **Save to**: any storage pool, or **Other folder…** for any folder on the host. A file already there is never overwritten
+- **Create empty disk…** in New VM makes an empty qcow2 file right away (name, size, place) and uses it for the VM
+- New VM can **use an existing disk** instead of making one
+
+### Changed
+
+- The New VM window and the other forms are wider, and their lists show the whole text instead of cutting it
+- Storage pools that aren't running say "not started" instead of "0 MiB free"; the chosen pool's folder shows under its name
+
 ## [0.1.34] - 2026-12-24
 
 ### Added

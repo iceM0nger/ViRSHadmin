@@ -7,13 +7,13 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 
 use super::{App, fmt_bytes};
-use crate::backend::{Action, NetInfo, PoolInfo};
+use crate::backend::{Action, NetInfo, Place, PoolInfo};
 use crate::config::{Conn, ssh_uri};
 use crate::domxml::{self, Disk, NewVm, Nic, OsKind};
 
 /// A dialog with Cancel / <ok> in the header and a preferences page as body.
 fn form(app: &Rc<App>, title: &str, ok: &str, page: &adw::PreferencesPage) -> (adw::Dialog, gtk::Button) {
-    let dialog = adw::Dialog::builder().title(title).content_width(520).build();
+    let dialog = adw::Dialog::builder().title(title).content_width(680).build();
     let header = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
     let cancel = gtk::Button::with_label("Cancel");
     let ok_btn = gtk::Button::builder().label(ok).css_classes(["suggested-action"]).build();
@@ -39,7 +39,63 @@ fn form(app: &Rc<App>, title: &str, ok: &str, page: &adw::PreferencesPage) -> (a
 
 fn string_combo(title: &str, items: &[String]) -> adw::ComboRow {
     let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
-    adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&refs)).build()
+    let combo = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(&refs)).build();
+    full_text(&combo);
+    combo
+}
+
+/// The stock row and popup cut items at about 20 letters: show them whole.
+fn full_text(combo: &adw::ComboRow) {
+    // the chosen item in the row: cut only when the row itself is too narrow
+    let chosen = gtk::SignalListItemFactory::new();
+    chosen.connect_setup(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        item.set_child(Some(&gtk::Label::builder().xalign(1.0).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(48).build()));
+    });
+    chosen.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        if let (Some(l), Some(s)) = (item.child().and_downcast::<gtk::Label>(), item.item().and_downcast::<gtk::StringObject>()) {
+            l.set_label(&s.string());
+        }
+    });
+    combo.set_factory(Some(&chosen));
+
+    let factory = gtk::SignalListItemFactory::new();
+    let weak = combo.downgrade();
+    factory.connect_setup(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let b = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        b.append(&gtk::Label::builder().xalign(0.0).hexpand(true).build());
+        b.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+        item.set_child(Some(&b));
+        if let Some(c) = weak.upgrade() {
+            let item = item.downgrade();
+            c.connect_selected_notify(move |c| {
+                if let Some(item) = item.upgrade() {
+                    mark_selected(c, &item);
+                }
+            });
+        }
+    });
+    let weak = combo.downgrade();
+    factory.connect_bind(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let text = item.item().and_downcast::<gtk::StringObject>().map(|s| s.string()).unwrap_or_default();
+        if let Some(l) = item.child().and_then(|b| b.first_child()).and_downcast::<gtk::Label>() {
+            l.set_label(&text);
+        }
+        if let Some(c) = weak.upgrade() {
+            mark_selected(&c, item);
+        }
+    });
+    combo.set_list_factory(Some(&factory));
+}
+
+/// The check mark sits on the chosen item only.
+fn mark_selected(combo: &adw::ComboRow, item: &gtk::ListItem) {
+    if let Some(check) = item.child().and_then(|b| b.last_child()) {
+        check.set_opacity(if combo.selected() == item.position() { 1.0 } else { 0.0 });
+    }
 }
 
 fn spin(title: &str, min: f64, max: f64, step: f64, value: f64) -> adw::SpinRow {
@@ -50,7 +106,124 @@ fn spin(title: &str, min: f64, max: f64, step: f64, value: f64) -> adw::SpinRow 
 }
 
 fn pool_label(p: &PoolInfo) -> String {
-    format!("{} — {} free{}{}", p.name, fmt_bytes(p.available), if p.path.is_empty() { String::new() } else { format!(" · {}", p.path) }, if p.active { "" } else { " (inactive)" })
+    if p.active { format!("{} — {} free", p.name, fmt_bytes(p.available)) } else { format!("{} — not started", p.name) }
+}
+
+/// "Save to": a storage pool or any other folder.
+#[derive(Clone)]
+struct PlaceRows {
+    combo: adw::ComboRow,
+    folder: adw::EntryRow,
+    pools: Rc<Vec<PoolInfo>>,
+}
+
+impl PlaceRows {
+    fn new(app: &Rc<App>, pools: &[PoolInfo]) -> Self {
+        let mut items: Vec<String> = pools.iter().map(pool_label).collect();
+        items.push("Other folder…".into());
+        let combo = string_combo("Save to", &items);
+        let local = is_local(app);
+        let folder = adw::EntryRow::builder().title(if local { "Folder" } else { "Folder on the remote host" }).build();
+        if local {
+            let browse = gtk::Button::builder().icon_name("folder-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Choose a folder…").build();
+            folder.add_suffix(&browse);
+            let (app, folder) = (app.clone(), folder.clone());
+            browse.connect_clicked(move |_| {
+                let folder = folder.clone();
+                let fd = gtk::FileDialog::builder().title("Save the disk to which folder?").modal(true).build();
+                fd.select_folder(Some(&app.window), gio::Cancellable::NONE, move |res| {
+                    if let Ok(Some(p)) = res.map(|f| f.path()) {
+                        folder.set_text(&p.to_string_lossy());
+                    }
+                });
+            });
+        }
+        let rows = PlaceRows { combo, folder, pools: Rc::new(pools.to_vec()) };
+        let r = rows.clone();
+        rows.combo.connect_selected_notify(move |_| r.sync());
+        rows.combo.set_selected(pools.iter().position(|p| p.name == "default").unwrap_or(0) as u32);
+        rows.sync();
+        rows
+    }
+
+    /// Show the pool's folder under the choice, or the folder field.
+    fn sync(&self) {
+        let pool = self.pools.get(self.combo.selected() as usize);
+        self.folder.set_visible(pool.is_none() && self.combo.is_visible());
+        self.combo.set_subtitle(&match pool {
+            Some(p) if p.active => glib::markup_escape_text(&p.path).to_string(),
+            Some(p) => format!("{} · will be started", glib::markup_escape_text(&p.path)),
+            None => String::new(),
+        });
+    }
+
+    fn set_visible(&self, on: bool) {
+        self.combo.set_visible(on);
+        self.sync();
+    }
+
+    fn get(&self) -> Result<Place, &'static str> {
+        if let Some(p) = self.pools.get(self.combo.selected() as usize) {
+            return Ok(Place::Pool(p.name.clone()));
+        }
+        let f = self.folder.text().trim().to_string();
+        if f.starts_with('/') { Ok(Place::Folder(f)) } else { Err("Choose the folder for the new disk") }
+    }
+}
+
+fn image_format(path: &str) -> &'static str {
+    if !path.starts_with("/dev/") && path.to_lowercase().ends_with(".qcow2") { "qcow2" } else { "raw" }
+}
+
+/// Make an empty qcow2 file right away, starting from the place chosen in the
+/// form; `done` gets its path.
+fn create_disk(app: &Rc<App>, from: &PlaceRows, vm: &str, gib: f64, done: impl Fn(&Rc<App>, String) + 'static) {
+    let page = adw::PreferencesPage::new();
+    let g = adw::PreferencesGroup::builder().description("An empty qcow2 file. It starts small and grows as the VM fills it.").build();
+    let name = adw::EntryRow::builder().title("File name").text(format!("{}.qcow2", if vm.is_empty() { "disk" } else { vm })).build();
+    let size = spin("Disk size (GiB)", 1.0, 65536.0, 1.0, gib.max(1.0));
+    let place = PlaceRows::new(app, &from.pools);
+    place.combo.set_selected(from.combo.selected());
+    place.folder.set_text(&from.folder.text());
+    g.add(&name);
+    g.add(&size);
+    g.add(&place.combo);
+    g.add(&place.folder);
+    page.add(&g);
+    let (d, ok) = form(app, "Create empty disk", "Create", &page);
+    let app = app.clone();
+    let done = Rc::new(done);
+    ok.connect_clicked(move |ok| {
+        let mut file = name.text().trim().to_string();
+        if file.is_empty() || file.contains('/') || file.starts_with('.') {
+            app.toast("Give the disk a file name without slashes");
+            return;
+        }
+        if !file.to_lowercase().ends_with(".qcow2") {
+            file += ".qcow2";
+        }
+        let at = match place.get() {
+            Ok(p) => p,
+            Err(why) => return app.toast(why),
+        };
+        let gib = size.value() as u64;
+        ok.set_sensitive(false);
+        let (d, ok, done) = (d.clone(), ok.clone(), done.clone());
+        app.run(
+            move |b| b.create_volume(&at, &file, gib, "qcow2"),
+            move |app, r| {
+                ok.set_sensitive(true);
+                match r {
+                    Ok(path) => {
+                        d.close();
+                        app.toast(&format!("Created {path}"));
+                        done(app, path);
+                    }
+                    Err(e) => app.error("Creating the disk failed", &e),
+                }
+            },
+        );
+    });
 }
 
 fn is_local(app: &App) -> bool {
@@ -132,17 +305,43 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
 
     let g_disk = adw::PreferencesGroup::builder().title("Storage").build();
     let disk = spin("Disk size (GiB, 0 = none)", 0.0, 65536.0, 1.0, 40.0);
-    let pool_names: Vec<String> = pools.iter().map(pool_label).collect();
-    let pool = string_combo("Storage pool", &pool_names);
-    if let Some(i) = pools.iter().position(|p| p.name == "default") {
-        pool.set_selected(i as u32);
+    let place = PlaceRows::new(app, &pools);
+    let have = adw::EntryRow::builder().title("Use an existing disk instead (optional)").build();
+    if is_local(app) {
+        let pick = gtk::Button::builder().icon_name("document-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Browse…").build();
+        have.add_suffix(&pick);
+        let (app, have) = (app.clone(), have.clone());
+        pick.connect_clicked(move |_| {
+            let have = have.clone();
+            let fd = gtk::FileDialog::builder().title("Choose a disk image").modal(true).build();
+            fd.open(Some(&app.window), gio::Cancellable::NONE, move |res| {
+                if let Ok(Some(p)) = res.map(|f| f.path()) {
+                    have.set_text(&p.to_string_lossy());
+                }
+            });
+        });
     }
+    let create = gtk::Button::builder().label("Create empty disk…").valign(gtk::Align::Center).tooltip_text("Make an empty qcow2 file now and use it for this VM").build();
+    g_disk.set_header_suffix(Some(&create));
     g_disk.add(&disk);
-    g_disk.add(&pool);
-    if pools.is_empty() {
-        disk.set_value(0.0);
-        disk.set_sensitive(false);
-        pool.set_subtitle("No storage pools — create one with virsh pool-define-as or virt-manager");
+    g_disk.add(&place.combo);
+    g_disk.add(&place.folder);
+    g_disk.add(&have);
+    {
+        // an existing disk needs no size or place
+        let (disk, place) = (disk.clone(), place.clone());
+        have.connect_changed(move |h| {
+            let new = h.text().trim().is_empty();
+            disk.set_visible(new);
+            place.set_visible(new);
+        });
+    }
+    {
+        let (app, name, disk, place, have) = (app.clone(), name.clone(), disk.clone(), place.clone(), have.clone());
+        create.connect_clicked(move |_| {
+            let have = have.clone();
+            create_disk(&app, &place, name.text().trim(), disk.value(), move |_, path| have.set_text(&path));
+        });
     }
 
     let g_net = adw::PreferencesGroup::builder().title("Network").build();
@@ -224,12 +423,19 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
         } else {
             None
         };
-        let gib = disk.value() as u64;
-        let pool_name = pools.get(pool.selected() as usize).map(|p| p.name.clone());
-        if gib > 0 && pool_name.is_none() {
-            app.toast("Pick a storage pool");
+        let existing = have.text().trim().to_string();
+        if !existing.is_empty() && !existing.starts_with('/') {
+            app.toast("Give the disk's full path, starting with /");
             return;
         }
+        // (where, GiB) of a disk to make
+        let new_disk = match disk.value() as u64 {
+            gib if gib > 0 && existing.is_empty() => match place.get() {
+                Ok(p) => Some((p, gib)),
+                Err(why) => return app.toast(why),
+            },
+            _ => None,
+        };
         let iso_path = iso.text().trim().to_string();
         let spec = NewVm {
             name: n.clone(),
@@ -238,8 +444,8 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
             vcpus: vcpus.value() as u32,
             uefi: uefi.is_active(),
             tpm: tpm.is_active(),
-            disk_path: None,
-            disk_format: "qcow2".into(),
+            disk_format: if existing.is_empty() { "qcow2" } else { image_format(&existing) }.into(),
+            disk_path: Some(existing).filter(|p| !p.is_empty()),
             iso: if iso_path.is_empty() { None } else { Some(iso_path) },
             nic,
             domain_type: domain_type.clone(),
@@ -251,18 +457,14 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
         app.run(
             move |b| {
                 let mut spec = spec;
-                let mut vol = None;
-                if gib > 0 {
-                    let p = b.create_volume(pool_name.as_deref().unwrap(), &format!("{}.qcow2", spec.name), gib, "qcow2")?;
-                    spec.disk_path = Some(p.clone());
-                    vol = Some(p);
+                let file = format!("{}.qcow2", spec.name);
+                if let Some((at, gib)) = &new_disk {
+                    spec.disk_path = Some(b.create_volume(at, &file, *gib, "qcow2")?);
                 }
                 let xml = domxml::new_vm_xml(&spec);
                 if let Err(e) = b.define("", &xml) {
-                    if let Some(p) = vol {
-                        if let Ok(v) = b.conn.lookup_storage_vol_by_path(&p) {
-                            let _ = v.delete(0);
-                        }
+                    if let Some((at, _)) = &new_disk {
+                        let _ = b.delete_volume(at, &file);
                     }
                     return Err(e);
                 }
@@ -497,26 +699,23 @@ fn add_disk_dialog(app: &Rc<App>, pools: Vec<PoolInfo>) {
     let page = adw::PreferencesPage::new();
     let g = adw::PreferencesGroup::new();
     let kind = string_combo("Add", &["New disk image".into(), "Existing image or block device".into(), "CD/DVD drive".into()]);
-    let size = spin("Size (GiB)", 1.0, 65536.0, 1.0, 40.0);
-    let pool = string_combo("Storage pool", &pools.iter().map(pool_label).collect::<Vec<_>>());
-    if let Some(i) = pools.iter().position(|p| p.name == "default") {
-        pool.set_selected(i as u32);
-    }
+    let size = spin("Disk size (GiB)", 1.0, 65536.0, 1.0, 40.0);
+    let place = PlaceRows::new(app, &pools);
     let path = adw::EntryRow::builder().title("Path (e.g. /dev/nvme1n1 or /data/disk.qcow2)").visible(false).build();
     let browse = gtk::Button::builder().icon_name("document-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).build();
     path.add_suffix(&browse);
     let buses = ["virtio", "sata", "scsi", "usb"];
     let bus = string_combo("Bus", &["VirtIO (fastest, Linux / Windows with drivers)".into(), "SATA (works everywhere)".into(), "SCSI".into(), "USB".into()]);
-    for r in [kind.upcast_ref::<gtk::Widget>(), size.upcast_ref(), pool.upcast_ref(), path.upcast_ref(), bus.upcast_ref()] {
+    for r in [kind.upcast_ref::<gtk::Widget>(), size.upcast_ref(), place.combo.upcast_ref(), place.folder.upcast_ref(), path.upcast_ref(), bus.upcast_ref()] {
         g.add(r);
     }
     page.add(&g);
     {
-        let (size, pool, path, bus) = (size.clone(), pool.clone(), path.clone(), bus.clone());
+        let (size, place, path, bus) = (size.clone(), place.clone(), path.clone(), bus.clone());
         kind.connect_selected_notify(move |k| {
             let s = k.selected();
             size.set_visible(s == 0);
-            pool.set_visible(s == 0);
+            place.set_visible(s == 0);
             path.set_visible(s != 0);
             path.set_title(if s == 2 { "ISO path (optional)" } else { "Path (e.g. /dev/nvme1n1 or /data/disk.qcow2)" });
             if s == 2 {
@@ -550,9 +749,9 @@ fn add_disk_dialog(app: &Rc<App>, pools: Vec<PoolInfo>) {
         let target = domxml::next_target(&cfg, &bus_name);
         match kind.selected() {
             0 => {
-                let Some(p) = pools.get(pool.selected() as usize).map(|p| p.name.clone()) else {
-                    app.toast("Pick a storage pool");
-                    return;
+                let p = match place.get() {
+                    Ok(p) => p,
+                    Err(why) => return app.toast(why),
                 };
                 let gib = size.value() as u64;
                 let vol = format!("{}-{}.qcow2", cfg.name, target);
@@ -576,7 +775,7 @@ fn add_disk_dialog(app: &Rc<App>, pools: Vec<PoolInfo>) {
                     return;
                 }
                 let cd = k == 2;
-                let format = if cd || src.starts_with("/dev/") || !src.ends_with(".qcow2") { "raw" } else { "qcow2" };
+                let format = if cd { "raw" } else { image_format(&src) };
                 let disk = Disk {
                     device: if cd { "cdrom" } else { "disk" }.into(),
                     source: src,

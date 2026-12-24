@@ -42,7 +42,7 @@ const RULES: &[(&[&str], &str, &str)] = &[
     (&["gpu", "gpus", "graphics", "video", "display", "monitor", "monitors", "screen", "spice", "vnc", "opengl", "looking"], "video-display-symbolic", "pink"),
     (&["cpu", "vcpu", "processor", "core", "cores", "thread", "threads", "topology", "pinning", "emulator", "smt", "numa", "scheduling", "cache", "ccd", "features", "model"], "power-profile-performance-symbolic", "violet"),
     (&["memory", "ram", "huge", "balloon", "swap", "backing", "locked", "page", "hot-plug", "dimm", "modules"], "media-flash-symbolic", "cyan"),
-    (&["disk", "disks", "storage", "drive", "nvme", "cd", "dvd", "iso", "pool", "pools", "volume", "image", "floppy", "lun", "shared folder", "filesystem"], "drive-harddisk-symbolic", "blue"),
+    (&["disk", "disks", "storage", "drive", "nvme", "cd", "dvd", "iso", "pool", "pools", "volume", "image", "floppy", "lun", "shared folder", "save to", "folder", "file name", "filesystem"], "drive-harddisk-symbolic", "blue"),
     (&["network", "networks", "nic", "ip", "ips", "mac", "bridge", "interface", "interfaces", "dns", "route", "hostname", "address", "internet"], "network-wired-symbolic", "green"),
     (&["web", "password", "port", "listen", "browser"], "web-browser-symbolic", "blue"),
     (&["clock", "time", "uptime", "date", "timer"], "preferences-system-time-symbolic", "teal"),

@@ -5,6 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use virt::connect::Connect;
 use virt::domain::{Domain, DomainState};
 use virt::enumutil::Enum;
+use virt::storage_pool::StoragePool;
 use virt::storage_vol::StorageVol;
 use virt::sys;
 
@@ -80,6 +81,13 @@ pub struct PoolInfo {
     pub active: bool,
     pub path: String,
     pub available: u64,
+}
+
+/// Where a new disk image goes.
+#[derive(Clone, Debug)]
+pub enum Place {
+    Pool(String),
+    Folder(String),
 }
 
 #[derive(Clone, Debug)]
@@ -741,19 +749,57 @@ impl Backend {
         Ok(out)
     }
 
-    /// Create a volume, return its path.
-    pub fn create_volume(&self, pool: &str, name: &str, gib: u64, format: &str) -> Result<String> {
-        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(e)?;
-        if !p.is_active().unwrap_or(false) {
-            p.create(0).map_err(e)?;
+    /// Run `f` with the pool for `place`, started and up to date. A folder no
+    /// pool covers gets a temporary pool that is gone again afterwards; that way
+    /// libvirt itself makes the file, on remote hosts too.
+    fn with_pool<T>(&self, place: &Place, f: impl FnOnce(&StoragePool) -> Result<T>) -> Result<T> {
+        let ready = |p: StoragePool| -> Result<StoragePool> {
+            if !p.is_active().unwrap_or(false) {
+                p.create(0).map_err(e).context("starting the storage pool")?;
+            }
+            // files put there since the last look must not be overwritten
+            p.refresh(0).map_err(e).context("reading the storage pool")?;
+            Ok(p)
+        };
+        let folder = match place {
+            Place::Pool(name) => return f(&ready(self.conn.lookup_storage_pool_by_name(name).map_err(e)?)?),
+            Place::Folder(path) => path.trim_end_matches('/'),
+        };
+        if !folder.starts_with('/') {
+            bail!("Give the folder's full path, starting with /");
         }
+        if let Some(p) = self.pools()?.into_iter().find(|p| p.path.trim_end_matches('/') == folder) {
+            return f(&ready(self.conn.lookup_storage_pool_by_name(&p.name).map_err(e)?)?);
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let xml = format!("<pool type='dir'><name>virshadmin-{stamp}</name><target><path>{}</path></target></pool>", domxml::esc(folder));
+        let p = self.conn.create_storage_pool_xml(&xml, 0).map_err(e).with_context(|| format!("opening {folder}"))?;
+        let r = f(&p);
+        let _ = p.destroy(); // forgets the pool, the files stay
+        r
+    }
+
+    /// Make an empty disk image; returns its path. Never overwrites a file.
+    pub fn create_volume(&self, place: &Place, name: &str, gib: u64, format: &str) -> Result<String> {
         let xml = format!(
             "<volume><name>{}</name><capacity unit='GiB'>{gib}</capacity><allocation>0</allocation><target><format type='{}'/></target></volume>",
             domxml::esc(name),
             domxml::esc(format)
         );
-        let v = StorageVol::create_xml(&p, &xml, 0).map_err(e)?;
-        v.path().map_err(e)
+        self.with_pool(place, |p| {
+            if p.lookup_storage_vol_by_name(name).is_ok() {
+                bail!("{name} already exists there");
+            }
+            StorageVol::create_xml(p, &xml, 0).map_err(e)?.path().map_err(e)
+        })
+    }
+
+    /// Take back an image `create_volume` just made.
+    pub fn delete_volume(&self, place: &Place, name: &str) -> Result<()> {
+        self.with_pool(place, |p| {
+            p.lookup_storage_vol_by_name(name).map_err(e)?.delete(0).map_err(e)?;
+            Ok(())
+        })
     }
 
     /// PCI devices on the host, for passthrough.
@@ -890,14 +936,24 @@ mod tests {
         assert!(parse_usb_nodedev(hub).is_none());
     }
 
+    /// A demo host of its own: test:///default is one host shared by all tests.
+    fn own_host(name: &str) -> Backend {
+        let f = std::env::temp_dir().join(format!("virshadmin-{name}-{}.xml", std::process::id()));
+        std::fs::write(&f, "<node><pool type='dir'><name>p</name><target><path>/pool</path></target></pool></node>").unwrap();
+        let b = Backend::open(&format!("test://{}", f.display())).unwrap();
+        let _ = std::fs::remove_file(f);
+        b
+    }
+
     /// Disks given as pool + volume are deleted too, and one another VM uses is kept.
     #[test]
     fn delete_vm_with_pool_volumes() {
-        let b = Backend::open("test:///default").unwrap();
+        let b = own_host("delete_vm_with_pool_volumes");
         assert!(b.alive());
         let pool = b.pools().unwrap()[0].name.clone();
-        let own = b.create_volume(&pool, "own.qcow2", 1, "qcow2").unwrap();
-        let both = b.create_volume(&pool, "both.qcow2", 1, "qcow2").unwrap();
+        let place = Place::Pool(pool.clone());
+        let own = b.create_volume(&place, "own.qcow2", 1, "qcow2").unwrap();
+        let both = b.create_volume(&place, "both.qcow2", 1, "qcow2").unwrap();
         let vm = |name: &str, disks: &str| {
             let xml = format!("<domain type='test'><name>{name}</name><memory>65536</memory><os><type>hvm</type></os><devices>{disks}</devices></domain>");
             b.define("", &xml).unwrap();
@@ -914,6 +970,47 @@ mod tests {
         // now nobody else uses it
         assert_eq!(b.delete_vm("two", true).unwrap(), vec![both.clone()]);
         assert!(b.conn.lookup_storage_vol_by_path(&both).is_err());
+    }
+
+    #[test]
+    fn new_disk_in_any_folder() {
+        let b = own_host("new_disk_in_any_folder");
+        let before = b.pools().unwrap().len();
+        let at = Place::Folder("/some/where/".into());
+        assert_eq!(b.create_volume(&at, "a.qcow2", 5, "qcow2").unwrap(), "/some/where/a.qcow2");
+        assert_eq!(b.pools().unwrap().len(), before, "the temporary pool is gone");
+        assert!(b.create_volume(&Place::Folder("some/where".into()), "a.qcow2", 5, "qcow2").is_err());
+        // a folder that is a pool already goes through that pool
+        let p = b.pools().unwrap()[0].clone();
+        b.create_volume(&Place::Folder(p.path.clone()), "b.qcow2", 5, "qcow2").unwrap();
+        let pool = Place::Pool(p.name.clone());
+        let err = b.create_volume(&pool, "b.qcow2", 5, "qcow2").unwrap_err();
+        assert!(err.to_string().contains("already exists"), "{err}");
+        b.delete_volume(&pool, "b.qcow2").unwrap();
+        b.create_volume(&pool, "b.qcow2", 5, "qcow2").unwrap();
+    }
+
+    /// Real files, on a libvirt of your own: VIRSHADMIN_TEST_URI=… cargo test real_disk -- --ignored
+    #[test]
+    #[ignore]
+    fn real_disk_in_a_folder() {
+        let b = Backend::open(&std::env::var("VIRSHADMIN_TEST_URI").unwrap()).unwrap();
+        let dir = std::env::temp_dir().join(format!("virshadmin disk & {}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("mine.qcow2"), "keep").unwrap();
+        let at = Place::Folder(dir.to_string_lossy().into_owned());
+        let before = b.pools().unwrap().len();
+        let path = b.create_volume(&at, "new.qcow2", 40, "qcow2").unwrap();
+        assert_eq!(&std::fs::read(&path).unwrap()[..4], b"QFI\xfb");
+        assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20, "an empty image is small");
+        assert!(b.create_volume(&at, "mine.qcow2", 1, "qcow2").is_err());
+        assert_eq!(std::fs::read(dir.join("mine.qcow2")).unwrap(), b"keep");
+        assert_eq!(b.pools().unwrap().len(), before);
+        b.delete_volume(&at, "new.qcow2").unwrap();
+        assert!(!std::path::Path::new(&path).exists());
+        let gone = Place::Folder(dir.join("nope").to_string_lossy().into_owned());
+        eprintln!("missing folder: {:#}", b.create_volume(&gone, "x.qcow2", 1, "qcow2").unwrap_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -937,7 +1034,7 @@ mod tests {
         // new VM with a fresh volume, like the New VM dialog
         let pools = b.pools().unwrap();
         let nets = b.networks().unwrap();
-        let path = b.create_volume(&pools[0].name, "deb.qcow2", 10, "qcow2").unwrap();
+        let path = b.create_volume(&Place::Pool(pools[0].name.clone()), "deb.qcow2", 10, "qcow2").unwrap();
         let xml = domxml::new_vm_xml(&NewVm {
             name: "deb".into(),
             os: OsKind::Linux,
