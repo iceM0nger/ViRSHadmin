@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-24
+
 ### Added
 
 - **A delete button on every VM in the list.** It asks first, showing the VM's full title and name, and can delete the disk images too. Proxmox guests don't have it
@@ -343,7 +345,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.33...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.34...HEAD
+[0.1.34]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.34
 [0.1.33]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.33
 [0.1.32]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.32
 [0.1.31]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.31
