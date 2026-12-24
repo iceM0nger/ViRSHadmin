@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.35] - 2026-12-24
+
 ### Added
 
 - **Choose where a new disk is saved.** New VM and Add storage have **Save to**: any storage pool, or **Other folder…** for any folder on the host. A file already there is never overwritten
@@ -356,7 +358,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.34...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.1.35...HEAD
+[0.1.35]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.35
 [0.1.34]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.34
 [0.1.33]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.33
 [0.1.32]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.32
