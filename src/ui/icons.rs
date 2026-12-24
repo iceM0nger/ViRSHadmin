@@ -111,8 +111,7 @@ pub fn tap_hint(tip: &str) -> gtk::DrawingArea {
     const PRESS: f64 = 0.6;
     let area = gtk::DrawingArea::builder().content_width(SIZE).content_height(SIZE).tooltip_text(tip).valign(gtk::Align::Center).build();
     area.set_draw_func(|a, cr, w, h| {
-        let Some(clock) = a.frame_clock() else { return };
-        let phase = (clock.frame_time() as f64 / 1e6 / PERIOD).fract();
+        let phase = (gtk::glib::monotonic_time() as f64 / 1e6 / PERIOD).fract();
         let (w, h) = (w as f64, h as f64);
         // the hand: lift to 4 px by 45%, press down at 60%, settle
         let lift = if phase < 0.45 {
@@ -150,8 +149,13 @@ pub fn tap_hint(tip: &str) -> gtk::DrawingArea {
         let _ = cr.pop_group_to_source();
         let _ = cr.paint_with_alpha(if (0.4..0.75).contains(&phase) { 1.0 } else { 0.75 });
     });
-    area.add_tick_callback(|a, _| {
-        a.queue_draw();
+    // 25 pictures a second are plenty; one per frame of a 240 Hz monitor isn't
+    let weak = area.downgrade();
+    gtk::glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+        let Some(a) = weak.upgrade() else { return gtk::glib::ControlFlow::Break };
+        if a.is_mapped() {
+            a.queue_draw();
+        }
         gtk::glib::ControlFlow::Continue
     });
     area

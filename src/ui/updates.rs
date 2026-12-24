@@ -312,7 +312,7 @@ pub const CSS: &str = r#"
   color: #1c1400; background: #facc15; font-weight: 800; font-size: 11px;
   border-radius: 99px; padding: 0 10px; min-height: 24px;
   box-shadow: 0 0 10px 1px rgba(250,204,21,0.75);
-  animation: new-build-glow 1.6s ease-in-out infinite alternate;
+  animation: new-build-glow 1.6s steps(16) infinite alternate;
 }
 .update-mark:hover { background: #fde047; }
 "#;

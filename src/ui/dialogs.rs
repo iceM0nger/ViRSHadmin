@@ -118,22 +118,29 @@ struct PlaceRows {
 }
 
 impl PlaceRows {
-    fn new(app: &Rc<App>, pools: &[PoolInfo]) -> Self {
+    /// `suggest` is the file name the "save as" window starts with.
+    fn new(app: &Rc<App>, pools: &[PoolInfo], suggest: impl Fn() -> String + 'static) -> Self {
         let mut items: Vec<String> = pools.iter().map(pool_label).collect();
         items.push("Other folder…".into());
         let combo = string_combo("Save to", &items);
         let local = is_local(app);
-        let folder = adw::EntryRow::builder().title(if local { "Folder" } else { "Folder on the remote host" }).build();
+        let folder = adw::EntryRow::builder().title(if local { "Folder, or folder and file name" } else { "Folder on the remote host" }).build();
         if local {
-            let browse = gtk::Button::builder().icon_name("folder-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Choose a folder…").build();
+            let browse = gtk::Button::builder().icon_name("folder-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Choose where to save it…").build();
             folder.add_suffix(&browse);
             let (app, folder) = (app.clone(), folder.clone());
             browse.connect_clicked(move |_| {
                 let folder = folder.clone();
-                let fd = gtk::FileDialog::builder().title("Save the disk to which folder?").modal(true).build();
-                fd.select_folder(Some(&app.window), gio::Cancellable::NONE, move |res| {
+                // "save as", so a new name can be typed (a folder chooser
+                // refuses anything that isn't there yet)
+                let fd = gtk::FileDialog::builder().title("Save the new disk as").initial_name(suggest()).modal(true).build();
+                let now = split_place(&folder.text()).0;
+                if now.starts_with('/') {
+                    fd.set_initial_folder(Some(&gio::File::for_path(now)));
+                }
+                fd.save(Some(&app.window), gio::Cancellable::NONE, move |res| {
                     if let Ok(Some(p)) = res.map(|f| f.path()) {
-                        folder.set_text(&p.to_string_lossy());
+                        folder.set_text(&with_qcow2(&p.to_string_lossy()));
                     }
                 });
             });
@@ -162,13 +169,29 @@ impl PlaceRows {
         self.sync();
     }
 
-    fn get(&self) -> Result<Place, &'static str> {
+    /// Where to save, and the file name if one was given.
+    fn get(&self) -> Result<(Place, Option<String>), &'static str> {
         if let Some(p) = self.pools.get(self.combo.selected() as usize) {
-            return Ok(Place::Pool(p.name.clone()));
+            return Ok((Place::Pool(p.name.clone()), None));
         }
-        let f = self.folder.text().trim().to_string();
-        if f.starts_with('/') { Ok(Place::Folder(f)) } else { Err("Choose the folder for the new disk") }
+        let (dir, file) = split_place(&self.folder.text());
+        if dir.starts_with('/') { Ok((Place::Folder(dir), file)) } else { Err("Choose where to save the new disk") }
     }
+}
+
+/// "/vms/a.qcow2" is a folder and a file; anything else is a folder.
+fn split_place(text: &str) -> (String, Option<String>) {
+    let t = text.trim();
+    match t.rsplit_once('/') {
+        Some((dir, file)) if file.len() > 6 && file.to_lowercase().ends_with(".qcow2") => {
+            (if dir.is_empty() { "/" } else { dir }.to_string(), Some(file.to_string()))
+        }
+        _ => (t.to_string(), None),
+    }
+}
+
+fn with_qcow2(name: &str) -> String {
+    if name.to_lowercase().ends_with(".qcow2") { name.to_string() } else { format!("{name}.qcow2") }
 }
 
 fn image_format(path: &str) -> &'static str {
@@ -182,7 +205,21 @@ fn create_disk(app: &Rc<App>, from: &PlaceRows, vm: &str, gib: f64, done: impl F
     let g = adw::PreferencesGroup::builder().description("An empty qcow2 file. It starts small and grows as the VM fills it.").build();
     let name = adw::EntryRow::builder().title("File name").text(format!("{}.qcow2", if vm.is_empty() { "disk" } else { vm })).build();
     let size = spin("Disk size (GiB)", 1.0, 65536.0, 1.0, gib.max(1.0));
-    let place = PlaceRows::new(app, &from.pools);
+    let place = {
+        let name = name.clone();
+        PlaceRows::new(app, &from.pools, move || with_qcow2(name.text().trim()))
+    };
+    {
+        // a file chosen there belongs in "File name"
+        let name = name.clone();
+        place.folder.connect_changed(move |f| {
+            if let (dir, Some(file)) = split_place(&f.text()) {
+                name.set_text(&file);
+                let f = f.clone();
+                glib::idle_add_local_once(move || f.set_text(&dir));
+            }
+        });
+    }
     place.combo.set_selected(from.combo.selected());
     place.folder.set_text(&from.folder.text());
     g.add(&name);
@@ -199,11 +236,9 @@ fn create_disk(app: &Rc<App>, from: &PlaceRows, vm: &str, gib: f64, done: impl F
             app.toast("Give the disk a file name without slashes");
             return;
         }
-        if !file.to_lowercase().ends_with(".qcow2") {
-            file += ".qcow2";
-        }
+        file = with_qcow2(&file);
         let at = match place.get() {
-            Ok(p) => p,
+            Ok((p, _)) => p,
             Err(why) => return app.toast(why),
         };
         let gib = size.value() as u64;
@@ -305,7 +340,13 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
 
     let g_disk = adw::PreferencesGroup::builder().title("Storage").build();
     let disk = spin("Disk size (GiB, 0 = none)", 0.0, 65536.0, 1.0, 40.0);
-    let place = PlaceRows::new(app, &pools);
+    let place = {
+        let name = name.clone();
+        PlaceRows::new(app, &pools, move || match name.text().trim() {
+            "" => "disk.qcow2".into(),
+            n => with_qcow2(n),
+        })
+    };
     let have = adw::EntryRow::builder().title("Use an existing disk instead (optional)").build();
     if is_local(app) {
         let pick = gtk::Button::builder().icon_name("document-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Browse…").build();
@@ -428,10 +469,10 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
             app.toast("Give the disk's full path, starting with /");
             return;
         }
-        // (where, GiB) of a disk to make
+        // (where, file name, GiB) of a disk to make
         let new_disk = match disk.value() as u64 {
             gib if gib > 0 && existing.is_empty() => match place.get() {
-                Ok(p) => Some((p, gib)),
+                Ok((p, file)) => Some((p, file.unwrap_or_else(|| format!("{n}.qcow2")), gib)),
                 Err(why) => return app.toast(why),
             },
             _ => None,
@@ -457,14 +498,13 @@ fn new_vm_dialog(app: &Rc<App>, pools: Vec<PoolInfo>, nets: Vec<NetInfo>, domain
         app.run(
             move |b| {
                 let mut spec = spec;
-                let file = format!("{}.qcow2", spec.name);
-                if let Some((at, gib)) = &new_disk {
-                    spec.disk_path = Some(b.create_volume(at, &file, *gib, "qcow2")?);
+                if let Some((at, file, gib)) = &new_disk {
+                    spec.disk_path = Some(b.create_volume(at, file, *gib, "qcow2")?);
                 }
                 let xml = domxml::new_vm_xml(&spec);
                 if let Err(e) = b.define("", &xml) {
-                    if let Some((at, _)) = &new_disk {
-                        let _ = b.delete_volume(at, &file);
+                    if let Some((at, file, _)) = &new_disk {
+                        let _ = b.delete_volume(at, file);
                     }
                     return Err(e);
                 }
@@ -700,7 +740,8 @@ fn add_disk_dialog(app: &Rc<App>, pools: Vec<PoolInfo>) {
     let g = adw::PreferencesGroup::new();
     let kind = string_combo("Add", &["New disk image".into(), "Existing image or block device".into(), "CD/DVD drive".into()]);
     let size = spin("Disk size (GiB)", 1.0, 65536.0, 1.0, 40.0);
-    let place = PlaceRows::new(app, &pools);
+    let vm = app.vm.name();
+    let place = PlaceRows::new(app, &pools, move || format!("{vm}-disk.qcow2"));
     let path = adw::EntryRow::builder().title("Path (e.g. /dev/nvme1n1 or /data/disk.qcow2)").visible(false).build();
     let browse = gtk::Button::builder().icon_name("document-open-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).build();
     path.add_suffix(&browse);
@@ -749,12 +790,12 @@ fn add_disk_dialog(app: &Rc<App>, pools: Vec<PoolInfo>) {
         let target = domxml::next_target(&cfg, &bus_name);
         match kind.selected() {
             0 => {
-                let p = match place.get() {
+                let (p, file) = match place.get() {
                     Ok(p) => p,
                     Err(why) => return app.toast(why),
                 };
                 let gib = size.value() as u64;
-                let vol = format!("{}-{}.qcow2", cfg.name, target);
+                let vol = file.unwrap_or_else(|| format!("{}-{}.qcow2", cfg.name, target));
                 let d = d.clone();
                 app.run(
                     move |b| b.create_volume(&p, &vol, gib, "qcow2"),
@@ -1049,4 +1090,20 @@ pub fn add_shared_folder(app: &Rc<App>) {
         d.close();
         app.vm.edit(&app, "Folder shared · mount it in the guest with its tag", move |r| domxml::add_shared_folder(r, &p, &t, readonly));
     });
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::{split_place, with_qcow2};
+
+    #[test]
+    fn folder_or_file() {
+        assert_eq!(split_place(" /vms/FL_OS.qcow2 "), ("/vms".into(), Some("FL_OS.qcow2".into())));
+        assert_eq!(split_place("/a.QCOW2"), ("/".into(), Some("a.QCOW2".into())));
+        assert_eq!(split_place("/vms/new/"), ("/vms/new/".into(), None));
+        assert_eq!(split_place("/vms/.qcow2"), ("/vms/.qcow2".into(), None));
+        assert_eq!(split_place(""), (String::new(), None));
+        assert_eq!(with_qcow2("/vms/FL_OS"), "/vms/FL_OS.qcow2");
+        assert_eq!(with_qcow2("a.Qcow2"), "a.Qcow2");
+    }
 }

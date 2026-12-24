@@ -81,7 +81,7 @@ pub const CSS: &str = r#"
 .new-build {
   color: #fde047; font-weight: 700; font-size: 12px;
   text-shadow: 0 0 6px rgba(250,204,21,0.9), 0 0 14px rgba(250,204,21,0.55);
-  animation: new-build-glow 1.6s ease-in-out infinite alternate;
+  animation: new-build-glow 1.6s steps(16) infinite alternate;
 }
 @keyframes new-build-glow {
   from { text-shadow: 0 0 3px rgba(250,204,21,0.55), 0 0 8px rgba(250,204,21,0.25); }

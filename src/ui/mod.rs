@@ -116,6 +116,8 @@ pub struct App {
     pub jobs: Cell<u32>,
     /// live host numbers for the Info tab's graphs
     pub sampler: RefCell<crate::hoststats::Sampler>,
+    /// the sampler is away on a worker thread, reading
+    pub sampling: Cell<bool>,
 }
 
 pub struct Job(Rc<App>);
@@ -383,6 +385,35 @@ impl App {
                     app.host_page.set_description(Some(&format!("{e}\n\n{hint}")));
                 }
             }
+        });
+    }
+
+    /// Read the live numbers on a worker thread: it takes 25-50 ms, which
+    /// the window would feel as a hitch every second.
+    fn sample_host(self: &Rc<Self>) {
+        if self.sampling.replace(true) {
+            return;
+        }
+        // the numbers so far stay here for whoever looks meanwhile
+        let mut s = self.sampler.take();
+        self.sampler.borrow_mut().hist = s.hist.clone();
+        let app = self.clone();
+        glib::spawn_future_local(async move {
+            let back = gtk::gio::spawn_blocking(move || {
+                s.sample();
+                s
+            })
+            .await;
+            app.sampling.set(false);
+            let Ok(mut s) = back else { return };
+            // may have been looked up in the meantime
+            s.hist.public_ip = app.sampler.borrow_mut().hist.public_ip.take();
+            *app.sampler.borrow_mut() = s;
+            let s = app.sampler.borrow();
+            if app.pve.borrow().is_none() {
+                app.host_info.update_live(&s.hist);
+            }
+            app.vm.info.update_live(&s.hist);
         });
     }
 
@@ -903,6 +934,7 @@ pub fn build(application: &adw::Application) {
         jobs: Cell::new(0),
         run_counted: Cell::new(false),
         sampler: RefCell::new(crate::hoststats::Sampler::new()),
+        sampling: Cell::new(false),
     });
     app.vm.wire(&app);
     updates::init(&app);
@@ -1072,14 +1104,8 @@ pub fn build(application: &adw::Application) {
         let app = app.clone();
         glib::timeout_add_local(Duration::from_secs(1), move || {
             if app.window.is_visible() {
-                let mut s = app.sampler.borrow_mut();
-                s.sample();
+                app.sample_host();
                 let pve = app.pve.borrow().clone();
-                if pve.is_none() {
-                    app.host_info.update_live(&s.hist);
-                }
-                app.vm.info.update_live(&s.hist);
-                drop(s);
                 app.vm.tick_stats(&app);
                 // the Proxmox server: one SSH read a second, the same graphs
                 if let Some(p) = pve.filter(|_| !app.pve_reading.get()) {

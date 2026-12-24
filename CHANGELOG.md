@@ -6,6 +6,12 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Choosing where to save a new disk refused a new name** ("The file … could not be found"). The folder button now opens a normal **save as** window: go to a folder, type a name like `FL_OS`, and the disk is saved there as `FL_OS.qcow2`
+- **The window hitched every second**: the live numbers (CPU, sensors, disks, network) are now read in the background instead of holding up the window for 25-50 ms
+- The glowing NEW BUILD mark and the small tapping hands redraw far less often, which matters most on fast monitors
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

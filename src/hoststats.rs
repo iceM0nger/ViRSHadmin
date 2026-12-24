@@ -1017,6 +1017,21 @@ mod tests {
     }
 
     /// Runs on whatever machine the tests run on: just must not panic.
+    /// How long a reading takes on this machine: cargo test sample_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn sample_cost() {
+        let mut s = Sampler::new();
+        let mut ms = Vec::new();
+        for _ in 0..12 {
+            let t = std::time::Instant::now();
+            s.sample();
+            ms.push(t.elapsed().as_secs_f64() * 1000.0);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        println!("ms per reading: {ms:.1?}");
+    }
+
     #[test]
     fn sample_this_machine() {
         let mut s = Sampler::new();
