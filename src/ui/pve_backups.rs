@@ -162,7 +162,9 @@ fn task(app: &Rc<App>, g: &Guest, cmd: String, busy: String, done: String) {
     let cur = bk.data.borrow().clone();
     bk.fill(app, g, cur);
     let g = g.clone();
+    let job = app.job();
     run(app, p, move |p| p.run_task(&cmd), move |app, r| {
+        drop(job);
         app.pve_page.bk.busy.set(false);
         match r {
             Ok(_) => app.toast(&format!("{name}: {done}")),

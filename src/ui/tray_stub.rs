@@ -15,4 +15,6 @@ pub fn spawn(_app: &Rc<App>, _icon_dir: String) -> Option<Handle> {
 
 pub fn set_web(_h: &Handle, _url: Option<String>) {}
 
+pub fn set_offer(_h: &Handle, _offer: Option<String>, _lit: bool) {}
+
 pub fn shutdown(_h: Handle) {}

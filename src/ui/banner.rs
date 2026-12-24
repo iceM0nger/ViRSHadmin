@@ -1,6 +1,7 @@
 //! Slim banner across the top of the window (same look as assets/banner.svg),
-//! with a glowing yellow "NEW BUILD · date time" marker for the first few
-//! starts of each new build.
+//! with a glowing yellow NEW BUILD marker: a new release to install, or the
+//! build date for the first few starts of each new build. Click it (or the
+//! version) for what's new and updates; ui/updates.rs fills it in.
 
 use adw::prelude::*;
 
@@ -14,7 +15,9 @@ pub const SHOW_RUNS: u32 = 4;
 
 pub struct Banner {
     pub root: gtk::Box,
-    pub marker: gtk::Label,
+    pub marker: gtk::Button,
+    pub marker_text: gtk::Label,
+    pub version: gtk::Button,
 }
 
 pub fn new() -> Banner {
@@ -36,24 +39,19 @@ pub fn new() -> Banner {
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).hexpand(true).build();
     text.append(&title);
     text.append(&tagline);
-    let when = if BUILD_TIME.is_empty() { String::new() } else { format!(" · {BUILD_TIME}") };
-    let marker = gtk::Label::builder()
-        .label(format!("NEW BUILD{when}"))
-        .css_classes(["new-build"])
-        .valign(gtk::Align::Center)
-        .tooltip_text(format!("Shown on the first {SHOW_RUNS} starts of a new build"))
-        .visible(false)
-        .build();
-    let version = gtk::Label::builder()
+    let marker_text = gtk::Label::builder().use_markup(true).justify(gtk::Justification::Center).css_classes(["new-build"]).build();
+    let marker = gtk::Button::builder().child(&marker_text).css_classes(["flat", "banner-button"]).valign(gtk::Align::Center).visible(false).build();
+    let version = gtk::Button::builder()
         .label(format!("v{}", env!("CARGO_PKG_VERSION")))
-        .css_classes(["banner-version"])
+        .css_classes(["flat", "banner-version"])
         .valign(gtk::Align::Center)
+        .tooltip_text("What's new and updates")
         .build();
     root.append(&icon);
     root.append(&text);
     root.append(&marker);
     root.append(&version);
-    Banner { root, marker }
+    Banner { root, marker, marker_text, version }
 }
 
 /// Count one start of this build. Returns whether the NEW BUILD marker shows.
@@ -76,10 +74,12 @@ pub const CSS: &str = r#"
 .banner-tagline { color: rgba(255,255,255,0.72); font-size: 12px; }
 .banner-version {
   color: rgba(255,255,255,0.75); font-size: 11px; font-weight: 700;
-  border: 1px solid rgba(255,255,255,0.25); border-radius: 99px; padding: 1px 9px;
+  border: 1px solid rgba(255,255,255,0.25); border-radius: 99px; padding: 1px 9px; min-height: 0;
 }
+.banner-version:hover, .banner-button:hover { background: rgba(255,255,255,0.14); }
+.banner-button { padding: 2px 10px; min-height: 0; }
 .new-build {
-  color: #fde047; font-weight: 900; font-size: 13px; letter-spacing: 1px;
+  color: #fde047; font-weight: 700; font-size: 12px;
   text-shadow: 0 0 6px rgba(250,204,21,0.9), 0 0 14px rgba(250,204,21,0.55);
   animation: new-build-glow 1.6s ease-in-out infinite alternate;
 }

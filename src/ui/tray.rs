@@ -17,6 +17,14 @@ pub fn set_web(h: &Handle, url: Option<String>) {
     h.update(|t| t.web = url);
 }
 
+/// A new release is offered (its version) or not; `lit` is the glowing half of the blink.
+pub fn set_offer(h: &Handle, offer: Option<String>, lit: bool) {
+    h.update(|t| {
+        t.offer = offer;
+        t.lit = lit;
+    });
+}
+
 pub fn shutdown(h: Handle) {
     let _ = h.shutdown();
 }
@@ -25,6 +33,7 @@ pub enum Cmd {
     Toggle,
     Show,
     OpenWeb,
+    Updates,
     Quit,
 }
 
@@ -35,6 +44,10 @@ pub struct VTray {
     pixmaps: Vec<ksni::Icon>,
     /// web UI address, shown in the tooltip and enabling "Open web UI"
     pub web: Option<String>,
+    /// the same icon with a yellow badge, while a new release is offered
+    badged: Vec<ksni::Icon>,
+    offer: Option<String>,
+    lit: bool,
 }
 
 impl ksni::Tray for VTray {
@@ -48,7 +61,7 @@ impl ksni::Tray for VTray {
         ksni::Category::ApplicationStatus
     }
     fn status(&self) -> ksni::Status {
-        ksni::Status::Active
+        if self.offer.is_some() { ksni::Status::NeedsAttention } else { ksni::Status::Active }
     }
     fn icon_name(&self) -> String {
         // with pixmaps, no name: Plasma prefers a name and shows nothing
@@ -56,7 +69,10 @@ impl ksni::Tray for VTray {
         if self.pixmaps.is_empty() { APP_ID.into() } else { String::new() }
     }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        self.pixmaps.clone()
+        if self.offer.is_some() && self.lit { self.badged.clone() } else { self.pixmaps.clone() }
+    }
+    fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icon_pixmap()
     }
     fn icon_theme_path(&self) -> String {
         self.icon_dir.clone()
@@ -64,9 +80,15 @@ impl ksni::Tray for VTray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "ViRSHadmin".into(),
-            description: match &self.web {
-                Some(u) => format!("Web UI: {u}"),
-                None => "Web UI off".into(),
+            description: {
+                let web = match &self.web {
+                    Some(u) => format!("Web UI: {u}"),
+                    None => "Web UI off".into(),
+                };
+                match &self.offer {
+                    Some(v) => format!("NEW BUILD: {v} is available\n{web}"),
+                    None => web,
+                }
             },
             ..Default::default()
         }
@@ -96,6 +118,18 @@ impl ksni::Tray for VTray {
                 ..Default::default()
             }
             .into(),
+            StandardItem {
+                label: match &self.offer {
+                    Some(v) => format!("NEW BUILD: update to {v}…"),
+                    None => "Check for updates…".into(),
+                },
+                icon_name: "software-update-available-symbolic".into(),
+                activate: Box::new(|t: &mut Self| {
+                    let _ = t.tx.send_blocking(Cmd::Updates);
+                }),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
@@ -118,7 +152,7 @@ impl ksni::Tray for VTray {
 pub fn spawn(app: &Rc<App>, icon_dir: String) -> Option<Handle> {
     let (tx, rx) = async_channel::unbounded();
     let pixmaps = render_pixmaps(&icon_dir);
-    let handle = VTray { tx, icon_dir, pixmaps, web: None }.spawn().ok()?;
+    let handle = VTray { tx, icon_dir, badged: pixmaps.iter().map(badge).collect(), pixmaps, web: None, offer: None, lit: false }.spawn().ok()?;
     let app = app.clone();
     glib::spawn_future_local(async move {
         while let Ok(cmd) = rx.recv().await {
@@ -136,11 +170,28 @@ pub fn spawn(app: &Rc<App>, icon_dir: String) -> Option<Handle> {
                         gtk::UriLauncher::new(&url).launch(gtk::Window::NONE, gtk::gio::Cancellable::NONE, |_| {});
                     }
                 }
+                Cmd::Updates => super::updates::open(&app, true),
                 Cmd::Quit => app.quit(),
             }
         }
     });
     Some(handle)
+}
+
+/// The icon with a yellow dot in its top right corner.
+fn badge(icon: &ksni::Icon) -> ksni::Icon {
+    let (w, mut data) = (icon.width, icon.data.clone());
+    let r = w as f64 * 0.27;
+    let (cx, cy) = (w as f64 - r, r);
+    for y in 0..icon.height {
+        for x in 0..w {
+            let d = ((x as f64 + 0.5 - cx).powi(2) + (y as f64 + 0.5 - cy).powi(2)).sqrt();
+            let px = if d <= r * 0.78 { [255, 0xfa, 0xcc, 0x15] } else if d <= r { [255, 0x1c, 0x14, 0x00] } else { continue };
+            let i = ((y * w + x) * 4) as usize;
+            data[i..i + 4].copy_from_slice(&px);
+        }
+    }
+    ksni::Icon { width: w, height: icon.height, data }
 }
 
 /// The app icon as ARGB32 (network byte order) at the usual tray sizes.
@@ -179,6 +230,11 @@ mod tests {
         let big = p.last().unwrap();
         assert_eq!((big.width, big.height), (128, 128));
         assert_eq!(big.data.len(), 128 * 128 * 4);
+        // the badge: yellow in the top right, the rest untouched
+        let b = super::badge(big);
+        let at = |x: usize, y: usize| (y * 128 + x) * 4;
+        assert_eq!(b.data[at(93, 34)..at(93, 34) + 4], [255, 0xfa, 0xcc, 0x15]);
+        assert_eq!(b.data[at(20, 100)..at(60, 100)], big.data[at(20, 100)..at(60, 100)]);
         // somewhere in the middle it's opaque
         let mid = ((64 * 128 + 64) * 4) as usize;
         assert_eq!(big.data[mid], 255);

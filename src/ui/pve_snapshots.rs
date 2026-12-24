@@ -44,7 +44,9 @@ fn act(app: &Rc<App>, g: &Guest, a: SnapAct, busy: String, done: String) {
     let Some(p) = app.pve.borrow().clone() else { return };
     let (g, name) = (g.clone(), label(g));
     app.toast(&format!("{name}: {busy}"));
+    let job = app.job();
     run(app, p, move |p| p.guest_snapshot(&g, &a), move |app, r| {
+        drop(job);
         match r {
             Ok(_) => app.toast(&format!("{name}: {done}")),
             Err(e) => app.error(&format!("Snapshot of {name}"), &e),

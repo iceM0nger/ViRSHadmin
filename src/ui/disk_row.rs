@@ -156,6 +156,7 @@ impl Ui {
             return;
         }
         self.busy(true);
+        let job = self.app.job();
         let root = vdisk::needs_root(&self.img, &op);
         self.show(&format!("{what}{}", if root { " (asking for your password: the image belongs to root)" } else { "" }), false);
         // progress from the worker, shown every quarter second
@@ -183,6 +184,7 @@ impl Ui {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("worker thread panicked")));
             running.set(false);
             me.busy(false);
+            drop(job);
             match r {
                 Ok(t) => {
                     // machine lines first ("@@info …", "@@dest …"), then words

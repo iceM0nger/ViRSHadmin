@@ -98,7 +98,9 @@ impl Ui {
         self.show(busy);
         self.busy(true);
         let ui = self.clone();
+        let job = self.app.job();
         run(&self.app, p, move |p| p.run_task(&cmd), move |app, r| {
+            drop(job);
             ui.busy(false);
             match (r, &done) {
                 (Ok(_), Some(msg)) => app.toast(msg),

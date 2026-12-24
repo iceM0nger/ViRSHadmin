@@ -14,7 +14,7 @@ pub const REPO: &str = "iceM0nger/ViRSHadmin";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How often to look: (config value, label, seconds).
-pub const INTERVALS: &[(&str, &str, u64)] = &[("off", "Never", 0), ("daily", "Every day", 86_400), ("weekly", "Every week", 604_800)];
+pub const INTERVALS: &[(&str, &str, u64)] = &[("off", "Never", 0), ("6h", "Every 6 hours", 21_600), ("12h", "Every 12 hours", 43_200), ("daily", "Every day", 86_400), ("weekly", "Every week", 604_800)];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
@@ -94,6 +94,14 @@ pub fn now() -> u64 {
 
 pub fn interval_secs(name: &str) -> u64 {
     INTERVALS.iter().find(|i| i.0 == name).map(|i| i.2).unwrap_or(86_400)
+}
+
+/// The changelog section of this very version: "what's new" when nothing newer is out.
+pub fn own_notes() -> &'static str {
+    let log = include_str!("../CHANGELOG.md");
+    let Some(at) = log.find(&format!("## [{VERSION}]")) else { return "" };
+    let body = log[at..].split_once('\n').map(|x| x.1).unwrap_or("");
+    body.split("\n## [").next().unwrap_or("").split("\n[Unreleased]:").next().unwrap_or("").trim()
 }
 
 /// A check is due when they're on and the last one is older than the interval.
@@ -235,6 +243,14 @@ pub fn restart() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_notes_are_this_version_only() {
+        let n = own_notes();
+        assert!(n.starts_with("###"), "{n}");
+        assert!(!n.contains("\n## ") && !n.contains("[Unreleased]"), "{n}");
+        assert_eq!((interval_secs("off"), interval_secs("6h"), interval_secs("junk")), (0, 21_600, 86_400));
+    }
 
     #[test]
     fn versions_and_feed() {

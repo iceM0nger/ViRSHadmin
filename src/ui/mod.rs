@@ -112,8 +112,18 @@ pub struct App {
     pub updates_changed: RefCell<Option<Box<dyn Fn()>>>,
     /// this start was counted for the NEW BUILD marker
     pub run_counted: Cell<bool>,
+    /// long jobs under way (disk tools, Proxmox tasks): an update waits with its restart
+    pub jobs: Cell<u32>,
     /// live host numbers for the Info tab's graphs
     pub sampler: RefCell<crate::hoststats::Sampler>,
+}
+
+pub struct Job(Rc<App>);
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.0.jobs.set(self.0.jobs.get().saturating_sub(1));
+    }
 }
 
 impl App {
@@ -201,10 +211,11 @@ impl App {
     }
 
     /// A start counts once the window is really shown (not a tray-only autostart).
-    pub fn count_run_once(&self) {
+    pub fn count_run_once(self: &Rc<Self>) {
         if !self.run_counted.replace(true) {
             let show = banner::count_run(&mut self.config.borrow_mut());
-            self.banner.marker.set_visible(show);
+            self.updates.stamp.set(show);
+            updates::show(self);
         }
     }
 
@@ -213,6 +224,7 @@ impl App {
         self.window.set_visible(true);
         self.window.present();
         self.refresh();
+        updates::check_if_older(self, 3600);
     }
 
     /// Hide the window but keep running (tray + web UI).
@@ -250,6 +262,7 @@ impl App {
 
     pub fn quit(&self) {
         self.save_geometry();
+        self.updates.detach();
         self.stop_web();
         if let Some(t) = self.tray.borrow_mut().take() {
             tray::shutdown(t);
@@ -257,6 +270,12 @@ impl App {
         if let Some(a) = self.window.application() {
             a.quit();
         }
+    }
+
+    /// Counts as a long job until dropped.
+    pub fn job(self: &Rc<Self>) -> Job {
+        self.jobs.set(self.jobs.get() + 1);
+        Job(self.clone())
     }
 
     pub fn toast(&self, msg: &str) {
@@ -770,6 +789,7 @@ pub fn build(application: &adw::Application) {
     theme.append(Some("Dark"), Some("win.theme::dark"));
     menu.append_submenu(Some("Theme"), &theme);
     let about = gio::Menu::new();
+    about.append(Some("Check for updates…"), Some("win.updates"));
     about.append(Some("About ViRSHadmin"), Some("win.about"));
     about.append(Some("Quit"), Some("win.quit"));
     menu.append_section(None, &about);
@@ -778,7 +798,7 @@ pub fn build(application: &adw::Application) {
     let side_header = adw::HeaderBar::builder().show_title(false).build();
     side_header.pack_start(&new_vm_btn);
     side_header.pack_end(&menu_btn);
-    // the UPDATE mark: in the header so it shows with the banner hidden too
+    // the same mark as the banner's, for when the banner is hidden
     let updates = updates::new();
     side_header.pack_end(&updates.button);
 
@@ -880,6 +900,7 @@ pub fn build(application: &adw::Application) {
         banner,
         updates,
         updates_changed: RefCell::new(None),
+        jobs: Cell::new(0),
         run_counted: Cell::new(false),
         sampler: RefCell::new(crate::hoststats::Sampler::new()),
     });
@@ -963,6 +984,7 @@ pub fn build(application: &adw::Application) {
             app.connect_index(i);
         }),
     );
+    add_action("updates", Box::new(|app| updates::open(app, true)));
     add_action("quit", Box::new(|app| app.quit()));
     add_action(
         "about",

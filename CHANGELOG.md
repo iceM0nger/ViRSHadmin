@@ -6,6 +6,17 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **NEW BUILD: updates like in DLSS5-VKLayer Enhanced, no terminal needed.** When a release is out, the glowing **NEW BUILD** mark in the banner says "0.2.1 available", the tray icon blinks with a yellow badge, the taskbar button gets a badge and a desktop notification tells you. Click the mark: what's new, **Check now** and **Update now**, which downloads, checks and installs the release and **restarts ViRSHadmin by itself**. While a disk job, a Proxmox task or an open form is under way it waits, and shows **Restart ViRSHadmin** instead
+- **Check for updates…** in the ≡ menu and the tray menu; a click on the version in the banner shows what's new in this build
+- Checks every 6 or 12 hours, besides every day and every week
+
+### Changed
+
+- **A new release shows up right after it's out**: ViRSHadmin looks at every start and when its window comes back from the tray (at most once an hour), not only once a day
+- With the banner hidden, the yellow **⬆ version** mark above the VM list opens the same panel
+
 ## [0.1.35] - 2026-12-24
 
 ### Added

@@ -138,6 +138,8 @@ pub fn show(app: &Rc<App>) {
             let mut c = app.config.borrow_mut();
             c.show_banner = s.is_active();
             c.save();
+            drop(c);
+            super::updates::show(&app);
         });
     }
     g_look.add(&show_banner);

@@ -83,14 +83,19 @@ Your user needs to be in the `libvirt` group for `qemu:///system`:
 
 ### Update
 
-**In the app (0.1.32 and newer):** ViRSHadmin looks for a new release once a day. When one is
-out, a glowing yellow **⬆ version** mark shows at the top of the VM list. Click it, read what's
-new, press **Update now**, then **Restart ViRSHadmin**. It downloads the release, checks its
-SHA-256 (a damaged download installs nothing), installs it like `./install.sh` and keeps your
-settings. Running VMs keep running.
-Settings → **Updates** sets how often it looks (every day, every week, never) and has **Check now**.
+**In the app, no terminal needed:** when a new release is out, the glowing **NEW BUILD** mark in
+the banner says so, the tray icon blinks and a notification tells you. Click the mark, read what's
+new and press **Update now**. It downloads the release, checks its SHA-256 (a damaged download
+installs nothing), installs it and restarts ViRSHadmin by itself. Your settings stay, and running
+VMs keep running. If a disk job or a form is still open, it waits and shows **Restart ViRSHadmin**.
 
-**From a terminal:**
+To look right now: **Check for updates…** in the ≡ menu or the tray menu. It also looks by itself at
+every start, and as often as you set in Settings → **Updates** (every 6 or 12 hours, day or week, or
+never). With the banner hidden, a yellow **⬆ version** mark above the VM list does the same.
+
+(0.1.32 to 0.1.35 have the simpler version: the **⬆** mark, **Update now**, then **Restart**.)
+
+**From a terminal**, if you prefer:
 
 ```bash
 virshadmin update --check    # is a newer release out? shows what's new
@@ -112,7 +117,7 @@ Quit ViRSHadmin from the tray and start it again. From then on the app updates i
 
 | Installed with | Update with |
 |---|---|
-| `./install.sh` or `./setup.sh` (into `~/.local`) | **⬆** in the app, or `virshadmin update` |
+| `./install.sh` or `./setup.sh` (into `~/.local`) | **NEW BUILD** in the app, or `virshadmin update` |
 | a package from the [frostlion] repo | `pala -Syu` (the app only tells you a new version is out) |
 | `sudo ./install.sh --system` (into `/usr/local`) | the new release's tarball: `sudo ./install.sh --system` |
 | running from a source folder (`cargo run`) | `git pull` |
