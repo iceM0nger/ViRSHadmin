@@ -2,6 +2,8 @@
 
 pub mod banner;
 mod updates;
+mod key_unlock;
+mod pve_delete;
 pub mod dialogs;
 pub mod disk_row;
 pub mod graph;
@@ -88,6 +90,9 @@ pub struct App {
     pub selected: RefCell<Option<String>>,
     pub content_stack: gtk::Stack,
     pub host_page: adw::StatusPage,
+    /// "Unlock SSH key…" on the can't-connect page, and the keys it is about
+    pub unlock_btn: gtk::Button,
+    pub locked_keys: RefCell<Vec<std::path::PathBuf>>,
     pub host_details: gtk::Label,
     /// host page: "connecting…/error" status, or the Info view once connected
     pub host_stack: gtk::Stack,
@@ -339,6 +344,8 @@ impl App {
         self.host_page.set_title(&format!("Connecting to {}…", conn.name));
         self.host_page.set_description(Some(&conn.uri));
         self.host_details.set_visible(false);
+        self.unlock_btn.set_visible(false);
+        self.locked_keys.borrow_mut().clear();
         self.host_stack.set_visible_child_name("status");
         {
             let mut cfg = self.config.borrow_mut();
@@ -383,6 +390,9 @@ impl App {
                         "Check that libvirtd/virtqemud is running and that your user is in the libvirt group. SSH connections need key-based login."
                     };
                     app.host_page.set_description(Some(&format!("{e}\n\n{hint}")));
+                    if e.contains("Permission denied") || e.contains("askpass") {
+                        key_unlock::offer(&app, conn.uri.clone());
+                    }
                 }
             }
         });
@@ -497,8 +507,9 @@ impl App {
     fn connect_pve(self: &Rc<Self>, uri: String, generation: u64) {
         let app = self.clone();
         glib::spawn_future_local(async move {
+            let u = uri.clone();
             let r = gio::spawn_blocking(move || {
-                let (p, version) = crate::pve::Pve::open(&uri)?;
+                let (p, version) = crate::pve::Pve::open(&u)?;
                 let c = p.cluster()?;
                 Ok::<_, anyhow::Error>((p, version, (), c))
             })
@@ -520,7 +531,11 @@ impl App {
                 Err(err) => {
                     app.host_page.set_icon_name(Some("network-error-symbolic"));
                     app.host_page.set_title("Can't connect");
-                    app.host_page.set_description(Some(&format!("{err:#}")));
+                    let e = format!("{err:#}");
+                    app.host_page.set_description(Some(&e));
+                    if e.contains("Permission denied") {
+                        key_unlock::offer(&app, uri);
+                    }
                 }
             }
         });
@@ -662,23 +677,23 @@ impl App {
                 let b = gtk::Box::builder().spacing(12).css_classes(["vm-row"]).build();
                 b.append(&dot);
                 b.append(&text);
-                // Proxmox guests can't be deleted from here
-                if self.pve.borrow().is_none() {
-                    text.set_hexpand(true);
-                    let del = gtk::Button::builder()
-                        .icon_name("user-trash-symbolic")
-                        .tooltip_text(format!("Delete {}…", if v.title.is_empty() { &v.name } else { &v.title }))
-                        .valign(gtk::Align::Center)
-                        .css_classes(["flat", "circular"])
-                        .build();
-                    let (app, vm) = (Rc::downgrade(self), v.name.clone());
-                    del.connect_clicked(move |_| {
-                        if let Some(app) = app.upgrade() {
-                            dialogs::delete_vm(&app, &vm)
-                        }
-                    });
-                    b.append(&del);
-                }
+                text.set_hexpand(true);
+                let del = gtk::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .tooltip_text(format!("Delete {}…", if v.title.is_empty() { &v.name } else { &v.title }))
+                    .valign(gtk::Align::Center)
+                    .css_classes(["flat", "circular"])
+                    .build();
+                let (app, vm) = (Rc::downgrade(self), v.name.clone());
+                del.connect_clicked(move |_| {
+                    let Some(app) = app.upgrade() else { return };
+                    if app.pve.borrow().is_some() {
+                        pve_delete::ask(&app, &vm);
+                    } else {
+                        dialogs::delete_vm(&app, &vm);
+                    }
+                });
+                b.append(&del);
                 let row = gtk::ListBoxRow::builder().child(&b).build();
                 self.list.append(&row);
                 rows.push((v.name.clone(), Row { dot, name, sub }));
@@ -856,7 +871,11 @@ pub fn build(application: &adw::Application) {
 
     // ---- content
     let host_details = gtk::Label::builder().justify(gtk::Justification::Center).selectable(true).visible(false).build();
-    let host_page = adw::StatusPage::builder().icon_name("computer-symbolic").title("ViRSHadmin").child(&host_details).vexpand(true).build();
+    let unlock_btn = gtk::Button::builder().label("Unlock SSH key…").halign(gtk::Align::Center).css_classes(["suggested-action", "pill"]).visible(false).build();
+    let host_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    host_box.append(&unlock_btn);
+    host_box.append(&host_details);
+    let host_page = adw::StatusPage::builder().icon_name("computer-symbolic").title("ViRSHadmin").child(&host_box).vexpand(true).build();
     let host_info = info::InfoView::new(Some("Pick a VM on the left, or create a new one."));
     let host_stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).build();
     host_stack.add_named(&host_page, Some("status"));
@@ -914,6 +933,8 @@ pub fn build(application: &adw::Application) {
         selected: RefCell::new(None),
         content_stack,
         host_page,
+        unlock_btn,
+        locked_keys: RefCell::new(Vec::new()),
         host_details,
         host_stack,
         host_info,
@@ -1016,6 +1037,14 @@ pub fn build(application: &adw::Application) {
             app.connect_index(i);
         }),
     );
+    {
+        let w = Rc::downgrade(&app);
+        app.unlock_btn.connect_clicked(move |_| {
+            if let Some(app) = w.upgrade() {
+                key_unlock::ask(&app);
+            }
+        });
+    }
     add_action("updates", Box::new(|app| updates::open(app, true)));
     add_action("quit", Box::new(|app| app.quit()));
     add_action(

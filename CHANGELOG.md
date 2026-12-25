@@ -6,6 +6,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **ViRSHadmin asks for your SSH key's passphrase itself.** After a restart of the PC the SSH agent is empty and logging in to a Proxmox or remote libvirt server failed with "Permission denied". Now a window asks for the passphrase, unlocks the key and connects; no terminal needed. **Unlock SSH key…** on the page opens it again. The passphrase is handed to the SSH agent only and never saved
+- **A trash button on every Proxmox VM and container in the list.** It shows which disks are erased and which are only let go (whole disks passed through, folders of the server), and wants the guest's ID typed. Guests that are on or protected are refused, and backups stay
+
 ## [0.2.2] - 2026-12-24
 
 ### Fixed

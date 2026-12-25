@@ -232,7 +232,11 @@ mod tests {
 
     #[test]
     fn libvirt_commands() {
-        let b = Backend::open("test:///default").unwrap();
+        // a demo host of its own: test:///default is shared by all tests
+        let f = std::env::temp_dir().join(format!("virshadmin-cli-{}.xml", std::process::id()));
+        std::fs::write(&f, "<node><domain type='test'><name>test</name><memory>1048576</memory><os><type>hvm</type></os></domain></node>").unwrap();
+        let b = Backend::open(&format!("test://{}", f.display())).unwrap();
+        let _ = std::fs::remove_file(f);
         let go = |c: &str| libvirt(&b, c, &["test".to_string()]).unwrap();
         assert!(libvirt(&b, "list", &[]).unwrap().contains("Running"));
         assert_eq!(go("stop"), "test: powered off");

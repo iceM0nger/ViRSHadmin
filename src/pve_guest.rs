@@ -526,6 +526,28 @@ pub fn backup_volume_command(node: &str, volid: &str, act: &str) -> Result<Strin
     })
 }
 
+/// Destroy a guest: its config, snapshots and the disks its config names, and
+/// its place in backup jobs and HA. Backups stay. Without `force`, so Proxmox
+/// itself refuses a running or protected one.
+pub fn destroy_command(node: &str, ct: bool, vmid: u32) -> Result<String> {
+    check_node(node)?;
+    if vmid < 100 {
+        anyhow::bail!("odd guest ID");
+    }
+    Ok(format!("pvesh delete /nodes/{node}/{}/{vmid} --purge 1 --destroy-unreferenced-disks 0", if ct { "lxc" } else { "qemu" }))
+}
+
+/// What destroying this guest erases, and what it only lets go of: whole disks
+/// and folders of the server (paths), ISO images and volumes of other guests.
+pub fn destroy_list(c: &GuestConf, vmid: u32) -> (Vec<GuestDisk>, Vec<GuestDisk>) {
+    c.disks.iter().filter(|d| !d.cdrom).cloned().partition(|d| {
+        let own = d.volume.split(['/', ':']).any(|p| {
+            ["vm-", "base-", "subvol-", "basevol-"].iter().any(|k| p.strip_prefix(k).is_some_and(|r| r.split('-').next() == Some(vmid.to_string().as_str())))
+        });
+        !d.volume.starts_with('/') && own
+    })
+}
+
 /// 'value' for the remote shell.
 pub fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', "'\\''"))
@@ -683,6 +705,15 @@ impl Pve {
             anyhow::bail!("{}", text.trim().lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
         }
         Ok(text.trim().to_string())
+    }
+
+    /// Destroy a guest, if it's still the one the user was shown.
+    pub fn destroy(&self, g: &Guest, digest: &str) -> Result<()> {
+        let cmd = destroy_command(&g.node, g.kind == Kind::Ct, g.vmid)?;
+        if digest.is_empty() || self.guest_details(g)?.digest != digest {
+            anyhow::bail!("its settings changed in the meantime, so nothing was deleted. Look at it again first");
+        }
+        self.run_task(&cmd).map(|_| ())
     }
 
     pub fn next_id(&self) -> Result<u32> {
@@ -994,6 +1025,27 @@ mod tests {
         assert_eq!(ch.stores.len(), 2);
         assert_eq!(ch.bridges, vec!["vmbr0".to_string()]);
         assert_eq!(ch.isos, vec!["local:iso/A.iso".to_string(), "local:iso/b.iso".to_string()]);
+    }
+
+    #[test]
+    fn destroying() {
+        assert_eq!(destroy_command("pve", false, 100).unwrap(), "pvesh delete /nodes/pve/qemu/100 --purge 1 --destroy-unreferenced-disks 0");
+        assert_eq!(destroy_command("pve", true, 105).unwrap(), "pvesh delete /nodes/pve/lxc/105 --purge 1 --destroy-unreferenced-disks 0");
+        assert!(destroy_command("pve;x", false, 100).is_err() && destroy_command("pve", false, 0).is_err());
+        let c = parse_conf(
+            "scsi0: local-lvm:vm-100-disk-0,size=32G\nscsi1: /dev/disk/by-id/ata-X,size=8T\nide2: local:iso/a.iso,media=cdrom\n\
+             sata0: local:100/vm-100-disk-1.qcow2,size=4G\nscsi2: local-lvm:vm-1001-disk-0,size=1G\nunused0: local-lvm:vm-100-disk-9\n\
+             scsi3: local:90/base-90-disk-0.qcow2/100/vm-100-disk-3.qcow2,size=2G\n",
+            100,
+            false,
+        );
+        let slots = |v: &[GuestDisk]| v.iter().map(|d| d.slot.clone()).collect::<Vec<_>>();
+        let (gone, kept) = destroy_list(&c, 100);
+        assert_eq!(slots(&gone), ["scsi0", "sata0", "unused0", "scsi3"]);
+        assert_eq!(slots(&kept), ["scsi1", "scsi2"]);
+        let c = parse_conf("rootfs: tank:subvol-105-disk-0,size=8G\nmp0: /tank/media,mp=/media\n", 105, true);
+        let (gone, kept) = destroy_list(&c, 105);
+        assert_eq!((slots(&gone), slots(&kept)), (vec!["rootfs".to_string()], vec!["mp0".to_string()]));
     }
 
     #[test]

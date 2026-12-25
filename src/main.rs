@@ -11,6 +11,7 @@ mod hostinfo;
 mod hoststats;
 mod netdisks;
 mod platform;
+mod sshkey;
 mod pve;
 mod pve_guest;
 mod pve_disk;
@@ -199,6 +200,10 @@ fn config_flag() -> String {
 }
 
 fn main() -> gtk::glib::ExitCode {
+    // ssh-add asking for a passphrase typed in our window: nothing else to do
+    if sshkey::askpass() {
+        std::process::exit(0);
+    }
     platform::ssh_env();
     // libvirt prints every error to stderr by default; we show them as toasts instead
     virt::error::clear_error_callback();

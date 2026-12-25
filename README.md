@@ -217,13 +217,17 @@ log you straight in yet:
 ssh-copy-id root@your-server
 ```
 
-If your key has a passphrase, keep it in an SSH agent (ViRSHadmin never types passphrases):
-`systemctl --user enable --now ssh-agent`, then `ssh-add`. ViRSHadmin finds the agent even when it's
-started from the menu or autostart.
+If your key has a passphrase, ViRSHadmin asks for it when it's needed (usually once after every
+restart of your PC), unlocks the key and connects. The passphrase goes to your SSH agent only and is
+never saved. This needs a running agent: `systemctl --user enable --now ssh-agent`. ViRSHadmin finds
+it even when it's started from the menu or autostart.
 
 What you get:
 - **Sidebar**: every VM and LXC container, named and marked `VM 100` / `CT 105`, with live state,
   cores, memory and CPU %, refreshed every 2 seconds. Templates are marked and have no power buttons.
+- **Delete** a VM or container with the trash button in the list. It has to be shut off; you see which
+  disks are erased and which are only let go (whole disks passed through), and type its ID to confirm.
+  Backups stay. There is no undo.
 - **The same Info tab as this PC, for the server**: the live Cores grid per CCD, Processor, CPU power,
   Memory (with the RAM sticks), Temperatures, Network, Disks and every network interface, read over
   SSH once a second; then the server, motherboard and BIOS, processor, memory, virtualization

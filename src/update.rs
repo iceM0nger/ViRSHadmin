@@ -116,7 +116,7 @@ pub const MANAGED: &str = "it comes with the system update. Run pala -Syu";
 
 /// This program's file. After an update the running file was replaced and Linux
 /// calls it "… (deleted)".
-fn own_exe() -> Result<PathBuf> {
+pub fn own_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("finding this program")?;
     let exe = PathBuf::from(exe.to_string_lossy().trim_end_matches(" (deleted)").to_string());
     Ok(exe.canonicalize().unwrap_or(exe))

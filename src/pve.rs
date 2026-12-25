@@ -421,8 +421,8 @@ pub fn login_help(target: &str, err: &str) -> String {
     let why = if err.is_empty() { "no reason given" } else { err };
     let fix = if err.contains("Permission denied") {
         if std::env::var_os("SSH_AUTH_SOCK").is_none() {
-            "No SSH agent is running, so a key with a passphrase can't be used (ViRSHadmin doesn't type passphrases). \
-             Start one (systemctl --user enable --now ssh-agent), add your key (ssh-add), then Reconnect. \
+            "No SSH agent is running, so a key with a passphrase can't be used. \
+             Start one (systemctl --user enable --now ssh-agent), then Reconnect: ViRSHadmin asks for the passphrase. \
              If the server doesn't have your key yet: ssh-copy-id"
                 .to_string()
         } else if agent_empty() {
