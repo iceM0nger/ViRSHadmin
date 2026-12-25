@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-25
+
 ### Added
 
 - **ViRSHadmin asks for your SSH key's passphrase itself.** After a restart of the PC the SSH agent is empty and logging in to a Proxmox or remote libvirt server failed with "Permission denied". Now a window asks for the passphrase, unlocks the key and connects; no terminal needed. **Unlock SSH key…** on the page opens it again. The passphrase is handed to the SSH agent only and never saved
@@ -384,7 +386,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.3
 [0.2.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.2
 [0.2.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.1
 [0.1.35]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.1.35
