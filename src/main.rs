@@ -6,6 +6,7 @@ mod domxml;
 mod vdisk;
 mod hostdev;
 mod gpuengines;
+mod holders;
 mod hooks;
 mod hostinfo;
 mod hoststats;

@@ -17,6 +17,7 @@ use super::App;
 use super::nic_row::{mark_header, plain};
 use crate::backend::{DiskImage, VmState};
 use crate::domxml::{self, Disk};
+use crate::holders;
 use crate::vdisk::{self, Img, Op, QInfo};
 
 fn pill(label: &str, tip: &str, destructive: bool) -> gtk::Button {
@@ -158,6 +159,7 @@ impl Ui {
         self.busy(true);
         let job = self.app.job();
         let root = vdisk::needs_root(&self.img, &op);
+        let unmounting = matches!(op, Op::Unmount { .. });
         self.show(&format!("{what}{}", if root { " (asking for your password: the image belongs to root)" } else { "" }), false);
         // progress from the worker, shown every quarter second
         let prog: Arc<Mutex<Option<f64>>> = Arc::default();
@@ -194,7 +196,14 @@ impl Ui {
                         a(&me, &t);
                     }
                 }
-                Err(e) => me.show(&format!("{e:#}"), true),
+                Err(e) => {
+                    let e = format!("{e:#}");
+                    me.show(&e, true);
+                    // only the root helper could see who that is
+                    if let Some(who) = e.strip_prefix(vdisk::BUSY).filter(|_| unmounting) {
+                        close_dialog(&me, who);
+                    }
+                }
             }
             me.refresh();
         });
@@ -404,7 +413,7 @@ pub fn build(app: &Rc<App>, d: &Disk, image: Option<&Result<DiskImage, String>>,
     };
     on(&mount, |ui| {
         if vdisk::mounted(&ui.dir).is_some() {
-            ui.go(Op::Unmount { dir: ui.dir.clone() }, "Unmounting… (waits for writes to finish)", None);
+            unmount(ui);
         } else {
             let rw = ui.vm_off();
             ui.go(Op::Mount { dir: ui.dir.clone(), rw }, if rw { "Mounting read-write… (starts a small helper VM, a few seconds)" } else { "The VM is running, so mounting read-only…" }, None);
@@ -440,6 +449,42 @@ pub fn build(app: &Rc<App>, d: &Disk, image: Option<&Result<DiskImage, String>>,
         )
     });
     row
+}
+
+const UNMOUNTING: &str = "Unmounting… (waits for writes to finish)";
+
+/// Unmount, or first ask about the programs that use the disk.
+fn unmount(ui: &Rc<Ui>) {
+    let (dir, ui) = (ui.dir.clone(), ui.clone());
+    ui.busy(true);
+    glib::spawn_future_local(async move {
+        let d = dir.clone();
+        let h = gio::spawn_blocking(move || holders::holders(&d)).await.unwrap_or_default();
+        ui.busy(false);
+        if h.is_empty() {
+            ui.go(Op::Unmount { dir, close: false }, UNMOUNTING, None);
+        } else {
+            close_dialog(&ui, &holders::names(&h));
+        }
+    });
+}
+
+/// "zsh, python3 use the disk": close them and unmount?
+fn close_dialog(ui: &Rc<Ui>, who: &str) {
+    let list = who.split(", ").map(|w| format!("• {w}")).collect::<Vec<_>>().join("\n");
+    let d = ui.dialog(
+        &format!("Close what uses {} and unmount?", ui.target),
+        &format!("The disk can't be unmounted while these programs use it:\n\n{list}\n\nWhat isn't saved in them is lost."),
+        "Close and Unmount",
+        true,
+    );
+    let ui2 = ui.clone();
+    d.connect_response(None, move |_, r| {
+        if r == "go" {
+            ui2.go(Op::Unmount { dir: ui2.dir.clone(), close: true }, "Closing what uses the disk, then unmounting…", None);
+        }
+    });
+    d.present(Some(&ui.app.window));
 }
 
 fn need_off(ui: &Rc<Ui>, what: &str) -> bool {

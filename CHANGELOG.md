@@ -6,6 +6,14 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Unmount closes what blocks it.** When a terminal, a file manager's terminal panel or any other program still uses a mounted disk ("Device or resource busy"), ViRSHadmin shows which ones, and **Close and Unmount** closes them and unmounts. Programs that ignore being asked are forced to close after 3 seconds
+
+### Changed
+
+- Unmount waits until the last data is written to the image, so the VM can be started right after it
+
 ## [0.2.4] - 2026-12-26
 
 ### Fixed

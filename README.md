@@ -351,6 +351,9 @@ volume of a **storage pool** (the pool has to be on). Network disks (Ceph, iSCSI
   system the way the guest does, or else its biggest file system. It's read-write while the VM is
   off and read-only while it runs. While a disk is mounted here, the VM won't start, so the two
   can't write to it at once.
+- **Unmount** when something still uses the disk (a terminal in its folder, an open file): it lists
+  those programs, and **Close and Unmount** closes them first, by force if they don't react within
+  3 seconds. What isn't saved in them is lost. It ends once the last data is written to the image.
 - **Check** reads only: the image file (`qemu-img check`) and every file system on it.
 - **Fix FS** repairs the image and its file systems: ext2/3/4, XFS and FAT fully, NTFS the basics
   (then run `chkdsk /f` in Windows). Btrfs is only checked.

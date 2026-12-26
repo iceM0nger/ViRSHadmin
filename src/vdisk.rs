@@ -13,6 +13,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::holders;
+
 pub const NEEDS: &str = "This needs libguestfs: pala -S libguestfs";
 
 /// File systems Format can make: (guestfs name, what to call it).
@@ -38,7 +40,8 @@ pub enum Op {
     /// one partition over the whole disk with a file system (VM off)
     Format { fs: String, label: String, gpt: bool },
     Mount { dir: PathBuf, rw: bool },
-    Unmount { dir: PathBuf },
+    /// `close`: first close the programs that use it
+    Unmount { dir: PathBuf, close: bool },
     /// image facts (qemu-img info): fast
     Info,
     /// partitions and file systems with used / free (libguestfs)
@@ -93,7 +96,7 @@ fn access(path: &str, write: bool) -> bool {
 /// This user can't open the image for `op`, so pkexec is needed.
 pub fn needs_root(img: &Img, op: &Op) -> bool {
     match op {
-        Op::Unmount { dir } => mounted(dir).is_some_and(|m| m.root),
+        Op::Unmount { dir, .. } => mounted(dir).is_some_and(|m| m.root),
         // only reads the image, writes a new file next to it / in the folder
         Op::Convert { dest, .. } | Op::Backup { dest, .. } => !access(&img.path, false) || !dest.parent().is_some_and(|p| access(&p.to_string_lossy(), true)),
         _ => !access(&img.path, op.writes()),
@@ -214,7 +217,12 @@ fn run_root(img: &Img, op: &Op, progress: &(dyn Fn(f64) + Sync)) -> Result<Strin
                 args.push("--rw".into());
             }
         }
-        Op::Unmount { dir } => args.extend(["unmount".into(), "--dir".into(), dir.to_string_lossy().into()]),
+        Op::Unmount { dir, close } => {
+            args.extend(["unmount".into(), "--dir".into(), dir.to_string_lossy().into()]);
+            if *close {
+                args.push("--close".into());
+            }
+        }
         Op::Info => args.push("info".into()),
         Op::Parts => args.push("parts".into()),
         Op::Resize { bytes } => args.extend(["resize".into(), "--bytes".into(), bytes.to_string()]),
@@ -269,7 +277,7 @@ pub fn helper_main(args: &[String]) -> ! {
         let mut it = args.iter();
         let opname = it.next().ok_or_else(|| anyhow!("no operation"))?.clone();
         let (mut format, mut fs, mut label, mut table, mut dir, mut rw, mut path) = (String::new(), String::new(), String::new(), "gpt".to_string(), None, false, None);
-        let (mut bytes, mut to, mut dest, mut compress) = (0u64, String::new(), None::<PathBuf>, false);
+        let (mut bytes, mut to, mut dest, mut compress, mut close) = (0u64, String::new(), None::<PathBuf>, false, false);
         while let Some(a) = it.next() {
             let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{a} needs a value"));
             match a.as_str() {
@@ -283,6 +291,7 @@ pub fn helper_main(args: &[String]) -> ! {
                 "--to" => to = val()?,
                 "--dest" => dest = Some(PathBuf::from(val()?)),
                 "--compress" => compress = true,
+                "--close" => close = true,
                 "--" => path = it.next().cloned(),
                 x => bail!("unknown option {x}"),
             }
@@ -318,7 +327,7 @@ pub fn helper_main(args: &[String]) -> ! {
                 Op::Format { label: clean_label(&label, &fs), fs, gpt }
             }
             "mount" => Op::Mount { dir: checked_dir()?, rw },
-            "unmount" => Op::Unmount { dir: checked_dir()? },
+            "unmount" => Op::Unmount { dir: checked_dir()?, close },
             "info" => Op::Info,
             "parts" => Op::Parts,
             "resize" => Op::Resize { bytes },
@@ -589,15 +598,44 @@ fn do_op(img: &Img, op: &Op, progress: &(dyn Fn(f64) + Sync)) -> Result<String> 
             Ok(format!("Formatted: one {} partition {name}{}", if *gpt { "GPT" } else { "MBR" }, if label.is_empty() { String::new() } else { format!(", label “{label}”") }))
         }
         Op::Mount { dir, rw } => mount(img, dir, *rw),
-        Op::Unmount { dir } => {
-            let out = Command::new("guestunmount").arg(dir).output().context("running guestunmount")?;
-            if !out.status.success() {
+        Op::Unmount { dir, close } => unmount(dir, *close),
+    }
+}
+
+/// How a refused unmount starts; the programs' names follow.
+pub const BUSY: &str = "The disk is still in use by: ";
+
+fn unmount(dir: &Path, close: bool) -> Result<String> {
+    if mounted(dir).is_none() {
+        bail!("{} isn't mounted", dir.display());
+    }
+    let mut closed = String::new();
+    // something can open the disk again meanwhile (a file manager's previews)
+    let mut tries = if close { 3 } else { 1 };
+    loop {
+        if close {
+            let h = holders::holders(dir);
+            if !h.is_empty() {
+                closed = format!(". Closed: {}", holders::names(&h));
+                holders::close(dir);
+            }
+        }
+        let out = Command::new("guestunmount").arg("--retry=1").arg(dir).output().context("running guestunmount")?;
+        if out.status.success() {
+            break;
+        }
+        tries -= 1;
+        if tries == 0 {
+            let h = holders::holders(dir);
+            if h.is_empty() {
                 bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
             }
-            let _ = std::fs::remove_dir(dir);
-            Ok("Unmounted".into())
+            bail!("{BUSY}{}", holders::names(&h));
         }
     }
+    let written = holders::wait_written(dir);
+    let _ = std::fs::remove_dir(dir);
+    Ok(format!("Unmounted{closed}{}", if written { "" } else { "\nIt's still writing the last data to the image: wait a little before you start the VM" }))
 }
 
 /// guestfish ran without a word: fine; anything with "error" isn't.
