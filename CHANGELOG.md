@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-26
+
 ### Added
 
 - **Unmount closes what blocks it.** When a terminal, a file manager's terminal panel or any other program still uses a mounted disk ("Device or resource busy"), ViRSHadmin shows which ones, and **Close and Unmount** closes them and unmounts. Programs that ignore being asked are forced to close after 3 seconds
@@ -401,7 +403,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.5
 [0.2.4]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.4
 [0.2.3]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.3
 [0.2.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.2
