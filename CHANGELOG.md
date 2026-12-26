@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-26
+
 ### Fixed
 
 - **Disk tools (Mount, Check, Resize, Back up…) were missing for disks from a storage pool.** They now work both ways: for a disk given as a file path and for one given as pool + volume. The disk's row shows the real path and the pool. When a pool is off or doesn't have the disk, it says so and what to do. After **Convert**, the VM uses the new file by its path
@@ -391,7 +393,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.4
 [0.2.3]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.3
 [0.2.2]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.2
 [0.2.1]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.1
