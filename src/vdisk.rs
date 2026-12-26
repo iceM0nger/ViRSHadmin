@@ -922,6 +922,10 @@ fn mount(img: &Img, dir: &Path, rw: bool) -> Result<String> {
             c.arg(format!("--format={}", img.format));
         }
         c.arg("-a").arg(&img.path).arg(if rw { "--rw" } else { "--ro" });
+        if !rw {
+            // --ro alone still lists the mount as rw, and the disk's row reads that
+            c.arg("-o").arg("ro");
+        }
         if root {
             // so you (not just root) can open the folder
             c.arg("-o").arg("allow_other");
@@ -963,7 +967,7 @@ fn mount(img: &Img, dir: &Path, rw: bool) -> Result<String> {
             if !img.format.is_empty() {
                 c.arg(format!("--format={}", img.format));
             }
-            c.arg("-a").arg(&img.path).arg("--ro");
+            c.arg("-a").arg(&img.path).args(["--ro", "-o", "ro"]);
             if root {
                 c.arg("-o").arg("allow_other");
             }

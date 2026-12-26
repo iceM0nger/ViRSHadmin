@@ -343,6 +343,9 @@ disk in a tiny helper VM, never in your PC's own kernel:
 pala -S libguestfs
 ```
 
+It makes no difference how the VM gets its disk: an image file or host disk given by its path, or a
+volume of a **storage pool** (the pool has to be on). Network disks (Ceph, iSCSI by URL…) have no tools.
+
 - **Mount** puts the disk's files in `~/mnt/virtual/<vm>-<disk>` (for example
   `~/mnt/virtual/win_11-vdb`), with **Open folder** for your file manager. It mounts the guest's
   system the way the guest does, or else its biggest file system. It's read-write while the VM is

@@ -434,8 +434,17 @@ pub fn set_disk_file(root: &mut Element, target: &str, path: &str, fmt: &str) ->
         .filter(|e| e.name == "disk")
         .find(|e| child(e, "target").and_then(|t| t.attributes.get("dev")).is_some_and(|d| d == target))
         .ok_or_else(|| anyhow!("no disk {target}"))?;
-    if disk.attributes.get("type").map(String::as_str) != Some("file") {
-        bail!("{target} isn't an image file");
+    match disk.attributes.get("type").map(String::as_str) {
+        Some("file") => {}
+        // from a storage pool: the new file is given by its path instead
+        Some("volume") => {
+            disk.attributes.insert("type".into(), "file".into());
+            let src = child_mut_or_create(disk, "source");
+            for a in ["pool", "volume", "mode"] {
+                src.attributes.shift_remove(a);
+            }
+        }
+        _ => bail!("{target} isn't an image file"),
     }
     child_mut_or_create(disk, "source").attributes.insert("file".into(), path.into());
     let drv = child_mut_or_create(disk, "driver");
@@ -766,6 +775,14 @@ mod tests {
         let x = to_string(&r);
         assert!(x.contains("file=\"/a.raw\"") && x.contains("type=\"raw\""), "{x}");
         assert!(set_disk_file(&mut r, "vdz", "/b", "raw").is_err());
+
+        // a disk from a storage pool becomes a plain file
+        let mut r = Element::parse("<domain><devices><disk type='volume' device='disk'><driver name='qemu' type='qcow2' cache='none'/><source pool='p' volume='a.qcow2'/><target dev='vda' bus='virtio'/></disk></devices></domain>".as_bytes()).unwrap();
+        set_disk_file(&mut r, "vda", "/p/a.raw", "raw").unwrap();
+        let d = &read(&r).disks[0];
+        assert_eq!((d.kind.as_str(), d.source.as_str(), d.format.as_str()), ("file", "/p/a.raw", "raw"));
+        let x = to_string(&r);
+        assert!(!x.contains("pool=") && !x.contains("volume") && x.contains("cache=\"none\""), "{x}");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use gtk::{gio, glib};
 use xmltree::Element;
 
 use super::{App, dialogs, fmt_kib};
-use crate::backend::{Action, SnapInfo, VmState, VmSummary};
+use crate::backend::{Action, DiskImages, SnapInfo, VmState, VmSummary};
 use crate::domxml::{self, VmConfig};
 
 const CPU_MODES: &[(&str, &str)] = &[
@@ -595,12 +595,13 @@ impl VmPage {
                 // names of passed-through devices, read on this PC (only meaningful when local)
                 let local = crate::hostinfo::is_local_uri(&b.uri);
                 let devs = if local { DevNames::read(&xml) } else { DevNames::remote(b, &xml) };
-                Ok((name, xml, snaps, ips, live, devs, local))
+                let images = b.disk_images(&xml);
+                Ok((name, xml, snaps, ips, live, devs, local, images))
             },
             |app, r| match r {
-                Ok((name, xml, snaps, ips, live, devs, local)) if name == app.vm.name() => {
+                Ok((name, xml, snaps, ips, live, devs, local, images)) if name == app.vm.name() => {
                     *app.vm.dev_names.borrow_mut() = devs.clone();
-                    app.vm.fill(app, &xml, snaps, ips);
+                    app.vm.fill(app, &xml, snaps, ips, &images);
                     app.vm.fill_overview(app, live, devs, local);
                 }
                 Ok(_) => {}
@@ -609,7 +610,7 @@ impl VmPage {
         );
     }
 
-    fn fill(&self, app: &Rc<App>, xml: &str, snaps: Vec<SnapInfo>, ips: Vec<String>) {
+    fn fill(&self, app: &Rc<App>, xml: &str, snaps: Vec<SnapInfo>, ips: Vec<String>, images: &DiskImages) {
         let root = match domxml::parse(xml) {
             Ok(r) => r,
             Err(e) => return app.error("Bad XML from libvirt", &e),
@@ -627,7 +628,7 @@ impl VmPage {
             self.hw_mem.adjustment().set_upper((h.mem_kib as f64 / 1048576.0).max(cfg.memory_mib as f64 / 1024.0).ceil());
         }
         self.fill_hardware();
-        self.fill_devices(app, &cfg);
+        self.fill_devices(app, &cfg, images);
         self.fill_snapshots(app, snaps);
         self.hooks.fill(app, &self.name());
         super::icons::decorate(self.stack.upcast_ref());
@@ -766,7 +767,7 @@ impl VmPage {
         self.dev_rows.borrow_mut().push((g.clone(), row.upcast()));
     }
 
-    fn fill_devices(&self, app: &Rc<App>, cfg: &VmConfig) {
+    fn fill_devices(&self, app: &Rc<App>, cfg: &VmConfig, images: &DiskImages) {
         for (g, r) in self.dev_rows.borrow_mut().drain(..) {
             g.remove(&r);
         }
@@ -794,7 +795,7 @@ impl VmPage {
                 let app2 = app.clone();
                 rm.connect_clicked(move |_| app2.vm.edit(&app2, "Removed (image file kept)", move |r| domxml::remove_device(r, "disk", i)));
                 let io = super::disk_row::io_graph();
-                self.add_dev_row(&self.g_disks, super::disk_row::build(app, d, rm, &io));
+                self.add_dev_row(&self.g_disks, super::disk_row::build(app, d, images.get(&d.target), rm, &io));
                 self.disk_graphs.borrow_mut().push((d.target.clone(), io));
                 idx += 1;
                 continue;

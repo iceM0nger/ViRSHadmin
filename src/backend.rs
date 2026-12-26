@@ -1,6 +1,8 @@
 //! Thin, blocking wrapper over libvirt. Every call here runs on a worker
 //! thread (see `ui::spawn`), never on the GTK main loop.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, anyhow, bail};
 use virt::connect::Connect;
 use virt::domain::{Domain, DomainState};
@@ -62,6 +64,17 @@ pub struct VmSummary {
     /// shown before the state in the list, e.g. "VM 100"
     pub badge: String,
 }
+
+/// What the disk tools open for a disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskImage {
+    pub path: String,
+    /// an image file, not a host block device
+    pub file: bool,
+}
+
+/// A VM's hard disks by target: what to open, or why there's nothing to.
+pub type DiskImages = HashMap<String, std::result::Result<DiskImage, String>>;
 
 #[derive(Clone, Debug, Default)]
 pub struct HostInfo {
@@ -453,6 +466,37 @@ impl Backend {
     /// Where a disk's image is; its source as written when no pool knows it.
     fn disk_path(&self, disk: &domxml::Disk) -> String {
         self.disk_volume(disk).and_then(|v| v.path().ok()).unwrap_or_else(|| disk.source.clone())
+    }
+
+    /// The file or host device the disk tools open for a disk: the disk's own path, or
+    /// where its storage pool keeps it. The error says why there's nothing to open.
+    pub fn disk_image(&self, disk: &domxml::Disk) -> Result<DiskImage> {
+        if disk.source.is_empty() {
+            bail!("No image: this disk is empty");
+        }
+        match disk.kind.as_str() {
+            "file" | "block" => return Ok(DiskImage { path: disk.source.clone(), file: disk.kind == "file" }),
+            "volume" => {}
+            _ => bail!("Disk tools work on image files, host disks and storage pools (not network disks)"),
+        }
+        let (pool, vol) = disk.source.split_once('/').ok_or_else(|| anyhow!("Bad volume {}", disk.source))?;
+        let p = self.conn.lookup_storage_pool_by_name(pool).map_err(|_| anyhow!("There's no storage pool named {pool}"))?;
+        if !p.is_active().map_err(e)? {
+            bail!("The storage pool {pool} is off. Start it (virsh pool-start {pool}), then open this VM again");
+        }
+        let v = p.lookup_storage_vol_by_name(vol).map_err(|_| anyhow!("{vol} isn't in the storage pool {pool}. If the file is new, run virsh pool-refresh {pool}"))?;
+        let file = match v.info().map_err(e)?.kind {
+            sys::VIR_STORAGE_VOL_FILE => true,
+            sys::VIR_STORAGE_VOL_BLOCK => false,
+            _ => bail!("Disk tools can't open this storage pool's disks: they aren't files or host disks on this PC"),
+        };
+        Ok(DiskImage { path: v.path().map_err(e)?, file })
+    }
+
+    /// `disk_image` for every hard disk in a VM's XML, by target (vda…).
+    pub fn disk_images(&self, xml: &str) -> DiskImages {
+        let Ok(root) = domxml::parse(xml) else { return HashMap::new() };
+        domxml::read(&root).disks.iter().filter(|d| d.device == "disk").map(|d| (d.target.clone(), self.disk_image(d).map_err(|e| format!("{e:#}")))).collect()
     }
 
     /// Delete a VM. The VM goes first and its disks after, so a refused delete
@@ -970,6 +1014,28 @@ mod tests {
         // now nobody else uses it
         assert_eq!(b.delete_vm("two", true).unwrap(), vec![both.clone()]);
         assert!(b.conn.lookup_storage_vol_by_path(&both).is_err());
+    }
+
+    /// The disk tools get the real path both ways: a file path, and pool + volume.
+    #[test]
+    fn disk_image_both_ways() {
+        let b = own_host("disk_image_both_ways");
+        let path = b.create_volume(&Place::Pool("p".into()), "a.qcow2", 1, "qcow2").unwrap();
+        let d = |kind: &str, source: &str| domxml::Disk { kind: kind.into(), source: source.into(), ..Default::default() };
+        let want = DiskImage { path: path.clone(), file: true };
+        assert_eq!(b.disk_image(&d("file", &path)).unwrap(), want);
+        assert_eq!(b.disk_image(&d("volume", "p/a.qcow2")).unwrap(), want);
+        assert_eq!(b.disk_image(&d("block", "/dev/sdx")).unwrap(), DiskImage { path: "/dev/sdx".into(), file: false });
+        let why = |kind: &str, source: &str| b.disk_image(&d(kind, source)).unwrap_err().to_string();
+        assert!(why("volume", "p/gone.qcow2").contains("isn't in the storage pool p"));
+        assert!(why("volume", "q/a.qcow2").contains("no storage pool named q"));
+        assert!(why("network", "ceph/a").contains("not network disks"));
+        assert!(why("file", "").contains("empty"));
+        let xml = "<domain><devices><disk type='volume' device='disk'><source pool='p' volume='a.qcow2'/><target dev='vda'/></disk><disk type='volume' device='cdrom'><source pool='p' volume='x.iso'/><target dev='sda'/></disk></devices></domain>";
+        let all = b.disk_images(xml);
+        assert_eq!((all.len(), all["vda"].as_ref()), (1, Ok(&want)));
+        b.conn.lookup_storage_pool_by_name("p").unwrap().destroy().unwrap();
+        assert!(why("volume", "p/a.qcow2").contains("is off"));
     }
 
     #[test]

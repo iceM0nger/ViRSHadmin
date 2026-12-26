@@ -15,7 +15,7 @@ use gtk::{gio, glib};
 
 use super::App;
 use super::nic_row::{mark_header, plain};
-use crate::backend::VmState;
+use crate::backend::{DiskImage, VmState};
 use crate::domxml::{self, Disk};
 use crate::vdisk::{self, Img, Op, QInfo};
 
@@ -264,10 +264,17 @@ fn tool_row(row: &adw::ExpanderRow, title: &str, subtitle: &str, buttons: &[&gtk
     r
 }
 
-pub fn build(app: &Rc<App>, d: &Disk, remove: gtk::Button, io: &super::graph::Graph) -> adw::ExpanderRow {
+/// `image` is the real file or host disk behind `d`, or why there's none.
+pub fn build(app: &Rc<App>, d: &Disk, image: Option<&Result<DiskImage, String>>, remove: gtk::Button, io: &super::graph::Graph) -> adw::ExpanderRow {
+    let img = image.and_then(|i| i.as_ref().ok());
+    // a pool's disk shows its real path too
+    let (place, from) = match (img, d.source.split_once('/')) {
+        (Some(i), Some((pool, _))) if d.kind == "volume" => (i.path.as_str(), format!("pool {pool} · ")),
+        _ if d.source.is_empty() => ("Empty", String::new()),
+        _ => (d.source.as_str(), String::new()),
+    };
     let base_subtitle = format!(
-        "{}\n{} · {}",
-        if d.source.is_empty() { "Empty" } else { &d.source },
+        "{place}\n{from}{} · {}",
         d.bus,
         if d.format.is_empty() { "—" } else { &d.format }
     );
@@ -282,28 +289,26 @@ pub fn build(app: &Rc<App>, d: &Disk, remove: gtk::Button, io: &super::graph::Gr
     row.add_suffix(&spinner);
     row.add_suffix(&remove);
 
-    // only image files and host block devices can be opened here
-    let usable = matches!(d.kind.as_str(), "file" | "block") && !d.source.is_empty();
     let local = app.uri().contains(":///") || app.uri().starts_with("test:");
     let why_not = if !local {
         Some("Disk tools work on this PC's VMs only (not over SSH)")
-    } else if !usable {
-        Some("Disk tools work on image files and host disks (not network or pool volumes)")
+    } else if img.is_none() {
+        Some(image.and_then(|i| i.as_ref().err()).map_or("Can't tell where this disk's image is", String::as_str))
     } else if !vdisk::have("guestfish") {
         Some(vdisk::NEEDS)
     } else {
         None
     };
     if let Some(w) = why_not {
-        let r = adw::ActionRow::builder().title("Disk tools").subtitle(w).subtitle_selectable(true).build();
+        let r = adw::ActionRow::builder().title("Disk tools").subtitle(glib::markup_escape_text(w)).subtitle_selectable(true).build();
         plain(&r);
         row.add_row(&r);
-        if !(usable && local) {
-            add_graph(&row, io);
-            return row;
-        }
     }
-    let file = d.kind == "file";
+    let Some(img) = img.filter(|_| local) else {
+        add_graph(&row, io);
+        return row;
+    };
+    let file = img.file;
 
     let open = pill("Open folder", "Open it in your file manager", false);
     let mount = pill("Mount", "Mount it on this PC (read-write while the VM is off)", false);
@@ -363,7 +368,7 @@ pub fn build(app: &Rc<App>, d: &Disk, remove: gtk::Button, io: &super::graph::Gr
 
     let ui = Rc::new(Ui {
         app: app.clone(),
-        img: Img { path: d.source.clone(), format: d.format.clone() },
+        img: Img { path: img.path.clone(), format: d.format.clone() },
         vm: app.vm.name(),
         target: d.target.clone(),
         dir: vdisk::mount_dir(&app.vm.name(), &d.target),

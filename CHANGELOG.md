@@ -6,6 +6,11 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Disk tools (Mount, Check, Resize, Back up…) were missing for disks from a storage pool.** They now work both ways: for a disk given as a file path and for one given as pool + volume. The disk's row shows the real path and the pool. When a pool is off or doesn't have the disk, it says so and what to do. After **Convert**, the VM uses the new file by its path
+- A disk mounted while its VM runs was called "read-write", though it was mounted read-only
+
 ## [0.2.3] - 2026-12-25
 
 ### Added
