@@ -367,7 +367,8 @@ volume of a **storage pool** (the pool has to be on). Network disks (Ceph, iSCSI
   choose its size: give free space to root, or take some from home. **+ Free** adds all the free
   space to one partition. ViRSHadmin copies everything into a **new disk file** next to the old one
   (`vm.qcow2` → `vm-2.qcow2`), checks it, and points the VM at it. The old disk is only read and
-  stays as your way back until you delete it, so you need free space for a second copy. ext2/3/4,
+  stays as your way back until you delete it. If another VM uses the same disk, a switch moves that
+  one to the new disk too. You need free space on this PC for a second copy. ext2/3/4,
   Btrfs and NTFS can grow and shrink, XFS can only grow, and everything else (boot, swap, encrypted
   or LVM partitions) stays the size it is. The order of the partitions stays the same. Needs
   `pala -S guestfs-tools`, a qcow2 or raw image without internal snapshots, and GPT or plain MBR

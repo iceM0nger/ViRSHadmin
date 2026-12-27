@@ -499,6 +499,23 @@ impl Backend {
         domxml::read(&root).disks.iter().filter(|d| d.device == "disk").map(|d| (d.target.clone(), self.disk_image(d).map_err(|e| format!("{e:#}")))).collect()
     }
 
+    /// The other VMs that use the image at `path`, with the disk's target there.
+    pub fn disk_users(&self, path: &str, except: &str) -> Result<Vec<(String, String)>> {
+        let mut users = Vec::new();
+        for vm in self.list_vms()?.iter().filter(|v| v.name != except) {
+            let c = domxml::read(&domxml::parse(&self.xml(&vm.name)?)?);
+            users.extend(c.disks.iter().filter(|d| !d.source.is_empty() && self.disk_path(d) == path).map(|d| (vm.name.clone(), d.target.clone())));
+        }
+        Ok(users)
+    }
+
+    /// Point a VM's disk at another image file.
+    pub fn move_disk(&self, vm: &str, target: &str, path: &str, fmt: &str) -> Result<()> {
+        let mut root = domxml::parse(&self.xml(vm)?)?;
+        domxml::set_disk_file(&mut root, target, path, fmt)?;
+        self.define(vm, &domxml::to_string(&root))
+    }
+
     /// Delete a VM. The VM goes first and its disks after, so a refused delete
     /// never leaves a VM without its disks.
     pub fn delete_vm(&self, name: &str, with_storage: bool) -> Result<Vec<String>> {
@@ -1008,6 +1025,15 @@ mod tests {
         let vol = |v: &str, dev: &str| format!("<disk type='volume' device='disk'><source pool='{pool}' volume='{v}'/><target dev='{dev}'/></disk>");
         vm("one", &(vol("own.qcow2", "vda") + &vol("both.qcow2", "vdb")));
         vm("two", &format!("<disk type='file' device='disk'><source file='{both}'/><target dev='vda'/></disk>"));
+
+        // the shared disk is known both ways, and can be moved to a new file
+        assert_eq!(b.disk_users(&both, "one").unwrap(), [("two".to_string(), "vda".to_string())]);
+        assert_eq!(b.disk_users(&both, "two").unwrap(), [("one".to_string(), "vdb".to_string())]);
+        assert!(b.disk_users(&own, "one").unwrap().is_empty());
+        vm("three", &vol("both.qcow2", "vda"));
+        b.move_disk("three", "vda", "/new/both-2.qcow2", "qcow2").unwrap();
+        assert_eq!(b.disk_users("/new/both-2.qcow2", "").unwrap(), [("three".to_string(), "vda".to_string())]);
+        assert_eq!(b.disk_users(&both, "one").unwrap().len(), 1);
 
         let said = b.delete_vm("one", true).unwrap();
         assert_eq!(said[0], own);

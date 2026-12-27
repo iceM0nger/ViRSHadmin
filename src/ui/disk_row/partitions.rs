@@ -34,7 +34,17 @@ pub fn open(ui: &Rc<Ui>) {
         Some(Box::new(|ui, t| {
             ui.result_row.set_visible(false);
             match t.lines().find_map(|l| l.strip_prefix("@@table ")).and_then(|j| serde_json::from_str::<Table>(j).ok()) {
-                Some(t) => window(ui, t),
+                Some(t) => {
+                    // another VM on the same disk would stay behind on the old one
+                    let (path, vm, ui) = (ui.img.path.clone(), ui.vm.clone(), ui.clone());
+                    ui.app.clone().run(
+                        move |b| b.disk_users(&path, &vm),
+                        move |_, r| match r {
+                            Ok(others) => window(&ui, t, others),
+                            Err(e) => ui.show(&format!("Couldn't check which VMs use this disk: {e:#}"), true),
+                        },
+                    );
+                }
                 None => ui.show("Couldn't read the partitions", true),
             }
         })),
@@ -77,7 +87,7 @@ fn field(p: &Part, v: f64) -> u64 {
     if (v - gib(p.size)).abs() < 0.005 { p.size } else { (v * GIB) as u64 / MIB * MIB }
 }
 
-fn window(ui: &Rc<Ui>, t: Table) {
+fn window(ui: &Rc<Ui>, t: Table, others: Vec<(String, String)>) {
     let t = Rc::new(t);
     let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_start(18).margin_end(18).margin_top(6).margin_bottom(18).build();
 
@@ -126,6 +136,18 @@ fn window(ui: &Rc<Ui>, t: Table) {
         }
     }
     page.append(&list);
+
+    let names = others.iter().map(|o| o.0.as_str()).collect::<Vec<_>>().join(", ");
+    let too = adw::SwitchRow::builder()
+        .title(glib::markup_escape_text(&format!("Also move {names} to the new disk")).as_str())
+        .subtitle("It uses this disk too. If this is off, it stays on the old disk, and the two no longer share their files")
+        .active(true)
+        .build();
+    if !others.is_empty() {
+        let l = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+        l.append(&too);
+        page.append(&l);
+    }
 
     let raw = ui.img.format == "raw";
     let dest = sibling(&ui.img.path, if raw { "raw" } else { "qcow2" });
@@ -207,12 +229,23 @@ fn window(ui: &Rc<Ui>, t: Table) {
         }
         let new: Vec<(u32, u64)> = t.parts.iter().zip(sizes.borrow().iter()).filter(|(p, n)| p.size != n.1).map(|(_, n)| *n).collect();
         let (dest, fmt) = (dest.clone(), ui2.img.format.clone());
+        let others = if too.is_active() { others.clone() } else { Vec::new() };
         ui2.go(
             Op::Partition { sizes: new, dest: dest.clone() },
             "Building the new disk… (big disks take a while; don't start the VM)",
             Some(Box::new(move |ui, _| {
                 let (t, p, f) = (ui.target.clone(), dest.to_string_lossy().to_string(), fmt.clone());
                 ui.app.vm.edit(&ui.app, "The disk now has its new partition sizes", move |r| domxml::set_disk_file(r, &t, &p, &f));
+                for (vm, target) in others.clone() {
+                    let (v, p, f) = (vm.clone(), dest.to_string_lossy().to_string(), fmt.clone());
+                    ui.app.run(
+                        move |b| b.move_disk(&v, &target, &p, &f),
+                        move |app, r| match r {
+                            Ok(()) => app.toast(&format!("{vm} uses the new disk too")),
+                            Err(e) => app.error(&format!("{vm} is still on the old disk"), &e),
+                        },
+                    );
+                }
             })),
         );
     });
