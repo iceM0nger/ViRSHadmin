@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-27
+
 ### Fixed
 
 - **Resize stopped with "Unable to satisfy all constraints on the partition"** on GPT disks partitioned by fdisk, systemd-repart and similar tools: the disk had grown, but not its partition. It now ends the partition where every tool allows it
@@ -425,7 +427,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.7...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.8
 [0.2.7]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.7
 [0.2.6]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.6
 [0.2.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.5
