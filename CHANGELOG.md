@@ -6,6 +6,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **New animated banner** at the top of the window: a floating server cube with moving links to six virtual nodes, and light that drifts across. It pauses while the window is inactive, stands still when animations are turned off in the desktop's settings, and makes room for the text in narrow windows. Settings can still hide the banner
+
 ## [0.2.5] - 2026-12-26
 
 ### Added
