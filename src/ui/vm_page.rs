@@ -494,7 +494,7 @@ impl VmPage {
     fn sync_banner(&self) {
         let page = self.stack.visible_child_name().unwrap_or_default();
         let active = self.state.get().is_some_and(|s| s.is_active());
-        self.banner.set_revealed(active && (page == "hardware" || page == "devices"));
+        super::notice::reveal(&self.banner, &self.stack, active && (page == "hardware" || page == "devices"));
     }
 
     /// Show a different VM.

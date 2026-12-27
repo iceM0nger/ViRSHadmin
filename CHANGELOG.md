@@ -6,6 +6,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Hardware and Devices tabs: the notice "The VM is running…" no longer leaves a thin dotted line above the first heading while it slides in
+
 ## [0.2.6] - 2026-12-27
 
 ### Changed

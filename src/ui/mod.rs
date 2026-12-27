@@ -1,6 +1,7 @@
 //! Main window: connection picker + VM list on the left, VM details on the right.
 
 pub mod banner;
+mod notice;
 mod updates;
 mod key_unlock;
 mod pve_delete;
@@ -799,7 +800,7 @@ pub fn build(application: &adw::Application) {
     // before any window exists, so every window picks the icon up
     let icon_dir = settings::register_icon();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&format!("{CSS}{}{}{}{}", banner::CSS, graph::CSS, icons::CSS, updates::CSS));
+    provider.load_from_string(&format!("{CSS}{}{}{}{}{}", banner::CSS, notice::CSS, graph::CSS, icons::CSS, updates::CSS));
     gtk::style_context_add_provider_for_display(
         &gtk::gdk::Display::default().expect("display"),
         &provider,

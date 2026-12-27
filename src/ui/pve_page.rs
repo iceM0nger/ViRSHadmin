@@ -727,6 +727,7 @@ struct HwBase {
 struct Hw {
     root: gtk::Box,
     banner: adw::Banner,
+    page: adw::PreferencesPage,
     name: adw::EntryRow,
     notes: adw::EntryRow,
     tags: adw::EntryRow,
@@ -814,6 +815,7 @@ impl Hw {
         Hw {
             root,
             banner,
+            page: pp,
             name,
             notes,
             tags,
@@ -934,13 +936,10 @@ impl Hw {
         let running = g.state == VmState::Running;
         if !d.pending.is_empty() {
             self.banner.set_title(&format!("Saved, waiting for a restart of the guest: {}", d.pending.join(", ")));
-            self.banner.set_revealed(true);
         } else if running {
             self.banner.set_title("It's running: Proxmox applies what it can now, the rest after a full shut down and start");
-            self.banner.set_revealed(true);
-        } else {
-            self.banner.set_revealed(false);
         }
+        super::notice::reveal(&self.banner, &self.page, running || !d.pending.is_empty());
         *self.base.borrow_mut() = Some(b);
     }
 
