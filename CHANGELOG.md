@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-27
+
 ### Added
 
 - **Partitions** button in the disk tools: choose how big each partition is, for example more for root and less for home, or give one partition all the free space. It shows where the guest mounts each partition and how much is used. ViRSHadmin builds a new disk file with the new sizes, checks it and points the VM at it; the old disk is only read and stays as your way back. If another VM uses the same disk, it can move to the new one too. ext2/3/4, Btrfs and NTFS grow and shrink, XFS only grows. Needs `guestfs-tools`
@@ -431,7 +433,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.9...HEAD
+[0.2.9]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.8...v0.2.9
 [0.2.8]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.8
 [0.2.7]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.7
 [0.2.6]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.6
