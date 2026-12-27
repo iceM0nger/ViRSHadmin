@@ -538,16 +538,16 @@ fn resize_dialog(ui: &Rc<Ui>) {
     let d = ui.dialog(
         &format!("Resize {}", ui.target),
         &format!(
-            "{}Only growing: the disk gets bigger, then its last partition and file system grow into the new space (NTFS, ext4, XFS, Btrfs). On Windows system disks the Recovery partition is usually last; then extend C: in Windows afterwards.",
+            "{}Type the new total size, not the space to add. Only growing: the disk gets bigger, then its last partition and file system grow into the new space (NTFS, ext4, XFS, Btrfs). On Windows system disks the Recovery partition is usually last; then extend C: in Windows afterwards. If a resize stopped halfway, choose the size it has now to finish it.",
             cur.map(|c| format!("Now {c:.0} GiB. ")).unwrap_or_default()
         ),
         "Resize",
         false,
     );
-    let min = cur.map(|c| c.ceil() + 1.0).unwrap_or(1.0);
+    let min = cur.map(|c| c.ceil()).unwrap_or(1.0);
     let size = adw::SpinRow::with_range(min, 65536.0, 1.0);
     size.set_title("New size (GiB)");
-    size.set_value(cur.map(|c| (c * 1.25).ceil().max(min)).unwrap_or(min));
+    size.set_value(cur.map(|c| (c * 1.25).ceil().max(min + 1.0)).unwrap_or(min));
     let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
     list.append(&size);
     d.set_extra_child(Some(&list));

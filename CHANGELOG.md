@@ -6,6 +6,15 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Resize stopped with "Unable to satisfy all constraints on the partition"** on GPT disks partitioned by fdisk, systemd-repart and similar tools: the disk had grown, but not its partition. It now ends the partition where every tool allows it
+
+### Changed
+
+- **Resize can finish a resize that stopped halfway:** choose the size the disk has now, and only the partition and its file system grow. If growing them fails, the message says what was done already and what to do next
+- The Resize window says to type the new total size, not the space to add
+
 ## [0.2.7] - 2026-12-27
 
 ### Fixed

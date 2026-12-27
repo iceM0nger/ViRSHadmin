@@ -839,6 +839,8 @@ pub struct Layout {
     pub sector: u64,
     /// last partition: (number, its file system, its GPT type)
     pub last: Option<(u32, String, String)>,
+    /// last byte of that partition
+    pub last_end: u64,
 }
 
 pub fn parse_layout(out: &str) -> Layout {
@@ -866,7 +868,8 @@ pub fn parse_layout(out: &str) -> Layout {
             }
         }
     }
-    if let Some((n, _)) = last {
+    if let Some((n, end)) = last {
+        l.last_end = end;
         let fs = parse_filesystems(&section("fs")).into_iter().find(|(d, _)| d == &format!("/dev/sda{n}")).map(|x| x.1).unwrap_or_default();
         let gtype = section(&format!("gpt{n}")).lines().next().unwrap_or("").trim().to_string();
         l.last = Some((n, fs, if gtype.contains("error") { String::new() } else { gtype.to_uppercase() }));
@@ -874,11 +877,21 @@ pub fn parse_layout(out: &str) -> Layout {
     l
 }
 
-/// Grow the disk, then its last partition and the file system on it.
+/// The last sector a partition may use on a disk of this size. Tools disagree
+/// about the end of a GPT disk: sgdisk leaves 34 sectors free or, when the last
+/// partition ended on a whole MiB, that whole MiB. So stop before it.
+fn last_sector(bytes: u64, sector: u64, gpt: bool) -> u64 {
+    let sector = sector.max(1);
+    let (total, mib) = (bytes / sector, ((1 << 20) / sector).max(1));
+    if gpt { ((total / mib).saturating_sub(1) * mib).saturating_sub(1) } else { total.saturating_sub(1) }
+}
+
+/// Grow the disk, then its last partition and the file system on it. At the
+/// size it has already, only the latter: that finishes a resize that stopped.
 fn resize(img: &Img, bytes: u64) -> Result<String> {
     let b = crate::hostinfo::bytes;
     let q = qinfo(img)?;
-    if bytes <= q.virtual_size {
+    if bytes < q.virtual_size {
         bail!("it's {} now: only growing is offered here (shrinking can destroy data)", b(q.virtual_size));
     }
     if q.snapshots > 0 {
@@ -894,16 +907,20 @@ fn resize(img: &Img, bytes: u64) -> Result<String> {
     if before.table == "msdos" && bytes > 2 * (1u64 << 40) {
         bail!("an MBR disk can't use more than 2 TiB: keep it under that, or convert the guest to GPT first");
     }
-    let mut c = Command::new("qemu-img");
-    c.arg("resize");
-    if !img.format.is_empty() {
-        c.arg("-f").arg(&img.format);
-    }
-    let out = c.arg(&img.path).arg(bytes.to_string()).output().context("running qemu-img")?;
-    if !out.status.success() {
-        bail!("{}", explain(&String::from_utf8_lossy(&out.stderr)));
-    }
-    let grown = format!("Disk grown from {} to {}", b(q.virtual_size), b(bytes));
+    let grown = if bytes == q.virtual_size {
+        format!("The disk stays at {}", b(bytes))
+    } else {
+        let mut c = Command::new("qemu-img");
+        c.arg("resize");
+        if !img.format.is_empty() {
+            c.arg("-f").arg(&img.format);
+        }
+        let out = c.arg(&img.path).arg(bytes.to_string()).output().context("running qemu-img")?;
+        if !out.status.success() {
+            bail!("{}", explain(&String::from_utf8_lossy(&out.stderr)));
+        }
+        format!("Disk grown from {} to {}", b(q.virtual_size), b(bytes))
+    };
     let Some((n, fs, gtype)) = before.last.clone() else {
         return Ok(format!("{grown}. It has no partitions yet: the new space is ready for Format or the guest."));
     };
@@ -920,13 +937,23 @@ fn resize(img: &Img, bytes: u64) -> Result<String> {
         }
     };
     let gpt = before.table == "gpt";
-    let end = bytes / before.sector.max(1) - if gpt { 34 } else { 1 };
+    let end = last_sector(bytes, before.sector, gpt);
     let mut script = String::from("run\n");
     if gpt {
         script.push_str("part-expand-gpt /dev/sda\n");
     }
-    script.push_str(&format!("part-resize /dev/sda {n} {end}\n{grow_fs}"));
-    guestfish(img, true, &script).map(|o| check_quiet(&o))??;
+    // never pull the end in: that would cut into the file system
+    if end > before.last_end / before.sector.max(1) {
+        script.push_str(&format!("part-resize /dev/sda {n} {end}\n"));
+    }
+    script.push_str(&grow_fs);
+    guestfish(img, true, &script)
+        .and_then(|o| check_quiet(&o))
+        .map_err(|e| {
+            let e = format!("{e:#}");
+            let first = if e.contains("scheduled for check") { "Start Windows once so it can check the disk, and shut it down. Then" } else { "To try that part again," };
+            anyhow!("{grown}, but partition {n} ({fs}) couldn't be grown into it: {e}\n{first} press Resize and choose the size it has now.")
+        })?;
     let ntfs = if fs == "ntfs" { " Windows checks the disk once on its next start; let it finish." } else { "" };
     Ok(format!("{grown}; partition {n} ({fs}) and its file system now fill it.{ntfs}"))
 }
@@ -1129,5 +1156,20 @@ mod tests {
         let l = parse_layout(look);
         assert_eq!((l.table.as_str(), l.size, l.sector), ("gpt", 536870912000, 512));
         assert_eq!(l.last, Some((2, "ntfs".into(), "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7".into())));
+        assert_eq!(l.last_end, 536869863423);
+    }
+
+    #[test]
+    fn partition_end_after_resize() {
+        let gib = 1u64 << 30;
+        // sgdisk -e may keep the last MiB of a GPT disk: the last usable sector
+        // is then total - 2048, and 34 sectors from the end was refused
+        let total = 30 * gib / 512;
+        assert_eq!(last_sector(30 * gib, 512, true), total - 2048 - 1);
+        assert_eq!((last_sector(30 * gib, 512, true) + 1) % 2048, 0, "ends on a whole MiB");
+        assert!(last_sector(30 * gib + 512, 512, true) <= total - 2048);
+        assert_eq!(last_sector(30 * gib, 4096, true), 30 * gib / 4096 - 256 - 1);
+        assert_eq!(last_sector(30 * gib, 512, false), total - 1);
+        assert_eq!(last_sector(0, 0, true), 0);
     }
 }

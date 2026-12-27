@@ -358,7 +358,8 @@ volume of a **storage pool** (the pool has to be on). Network disks (Ceph, iSCSI
 - **Fix FS** repairs the image and its file systems: ext2/3/4, XFS and FAT fully, NTFS the basics
   (then run `chkdsk /f` in Windows). Btrfs is only checked.
 - **Resize** makes the disk bigger, then grows its last partition and the file system on it
-  (NTFS, ext4, XFS, Btrfs) into the new space. Only growing: shrinking can lose data. If the last
+  (NTFS, ext4, XFS, Btrfs) into the new space. Type the new total size, not the space to add; the size
+  it has now finishes a resize that stopped halfway. Only growing: shrinking can lose data. If the last
   partition is Windows Recovery (usual on a Windows system disk), the space is left unallocated and
   you extend C: in Windows' Disk Management. qcow2 images with internal snapshots can't be resized
   until those snapshots are deleted.
