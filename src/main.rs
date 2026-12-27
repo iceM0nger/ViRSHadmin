@@ -3,6 +3,7 @@ mod cli;
 mod config;
 mod diskio;
 mod domxml;
+mod partitions;
 mod vdisk;
 mod hostdev;
 mod gpuengines;

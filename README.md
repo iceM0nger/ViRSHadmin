@@ -143,7 +143,7 @@ Remove ViRSHadmin with `./install.sh --uninstall`.
 - Start, shut down, reboot, pause/resume, reset, force off; console via `virt-viewer`
 - **Hardware** as forms: name, title, notes, vCPUs and SMT topology, CPU model (host-passthrough…), memory, boot device and menu, display (SPICE/VNC/none), video card
 - **Devices**: add/remove disks (a new qcow2 in a pool or any folder, or an existing image or block device), CD/DVD with ISO insert/eject (live while running), NICs (network, bridge, user-mode), **passthrough** picker for PCI devices (with IOMMU groups) and single USB devices (headset, DVD drive, gamepad…); **network cards** you can open to change the adapter, MAC and a fixed IP; **shared folders** between host and guest (virtiofs)
-- **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Resize** (grows the disk with its last partition and file system), **Compact**, **Convert** (qcow2 ↔ raw), **Back up** (with progress), **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), an **Info** card with partitions and used / free space, and a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
+- **Disk tools** (click a disk on the Devices tab): **Mount** it on this PC in `~/mnt/virtual/<vm>-<disk>` (read-write while the VM is off, read-only while it runs), **Unmount**, **Check** (reads only), **Fix FS**, **Resize** (grows the disk with its last partition and file system), **Partitions** (choose how big each partition is, e.g. more for root and less for home), **Compact**, **Convert** (qcow2 ↔ raw), **Back up** (with progress), **Initialize** (new GPT/MBR partition table) and **Format** (NTFS, ext4, XFS, Btrfs, FAT32), an **Info** card with partitions and used / free space, and a live **read / write graph** of that disk. See [Disk tools](#disk-tools)
 - **Snapshots**: take, revert, delete
 - **Proxmox VE servers** as a connection (`pve://host`, over SSH): every VM and LXC container in the sidebar with live state, CPU and memory; a page per guest with the same tabs as a local VM (Info, Overview, Hardware, Devices, Snapshots, Stats, Config); **Start, Shut down, Reboot, Pause / Resume, Reset and Force stop**; a **Console** for VMs (SPICE or VNC) and a **Shell** for containers. See [Proxmox VE](#proxmox-ve)
 - New VM wizard with Linux/Windows presets (Windows: SATA + e1000e, Hyper-V enlightenments, TPM 2.0, UEFI); save the disk in a storage pool or **any folder**, make an **empty qcow2 disk** with one button, or use a disk you already have
@@ -340,7 +340,7 @@ Click a disk on a VM's **Devices** tab to open its tools. They use libguestfs, w
 disk in a tiny helper VM, never in your PC's own kernel:
 
 ```sh
-pala -S libguestfs
+pala -S libguestfs guestfs-tools
 ```
 
 It makes no difference how the VM gets its disk: an image file or host disk given by its path, or a
@@ -363,6 +363,15 @@ volume of a **storage pool** (the pool has to be on). Network disks (Ceph, iSCSI
   partition is Windows Recovery (usual on a Windows system disk), the space is left unallocated and
   you extend C: in Windows' Disk Management. qcow2 images with internal snapshots can't be resized
   until those snapshots are deleted.
+- **Partitions** shows every partition with where the guest mounts it (`/`, `/home`…) and lets you
+  choose its size: give free space to root, or take some from home. **+ Free** adds all the free
+  space to one partition. ViRSHadmin copies everything into a **new disk file** next to the old one
+  (`vm.qcow2` → `vm-2.qcow2`), checks it, and points the VM at it. The old disk is only read and
+  stays as your way back until you delete it, so you need free space for a second copy. ext2/3/4,
+  Btrfs and NTFS can grow and shrink, XFS can only grow, and everything else (boot, swap, encrypted
+  or LVM partitions) stays the size it is. The order of the partitions stays the same. Needs
+  `pala -S guestfs-tools`, a qcow2 or raw image without internal snapshots, and GPT or plain MBR
+  partitions. After resizing NTFS, Windows checks the disk once on its next start.
 - **Compact** (`virt-sparsify --in-place`) gives the space the guest has freed back to your PC;
   nothing inside the guest changes. It says how much it saved.
 - **Convert** makes a copy in the other format (qcow2 → raw for a little more speed, raw → qcow2
@@ -377,7 +386,7 @@ volume of a **storage pool** (the pool has to be on). Network disks (Ceph, iSCSI
   backing file. **Details** adds every partition with its file system, label, and used / free space.
 - **Disk I/O**: a live read / write graph of that disk while the VM runs.
 
-Everything that changes the disk (Fix FS, Resize, Compact, Convert, Initialize, Format) needs the
+Everything that changes the disk (Fix FS, Resize, Partitions, Compact, Convert, Initialize, Format) needs the
 VM shut off, and so does Back up, so the copy is consistent. On qcow2 disks, Fix FS, Initialize and
 Format offer **Take a snapshot first** (on by default), so you can go back on the Snapshots tab. Initialize and Format only unlock once you
 type the disk's name (`vdb`). Take a snapshot first if the data matters. Images that belong to root

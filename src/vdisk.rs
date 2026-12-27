@@ -54,11 +54,15 @@ pub enum Op {
     Convert { to: String, dest: PathBuf },
     /// a copy at `dest` (qcow2, optionally compressed)
     Backup { dest: PathBuf, compress: bool },
+    /// the partitions as "@@table {json}", for the Partitions window
+    Table,
+    /// a copy at `dest` whose partitions have these sizes; the VM is pointed at it (VM off)
+    Partition { sizes: Vec<(u32, u64)>, dest: PathBuf },
 }
 
 impl Op {
     pub fn writes(&self) -> bool {
-        matches!(self, Op::Fix | Op::Initialize { .. } | Op::Format { .. } | Op::Resize { .. } | Op::Compact | Op::Convert { .. })
+        matches!(self, Op::Fix | Op::Initialize { .. } | Op::Format { .. } | Op::Resize { .. } | Op::Compact | Op::Convert { .. } | Op::Partition { .. })
             || matches!(self, Op::Mount { rw: true, .. })
     }
 }
@@ -76,6 +80,9 @@ pub fn have(cmd: &str) -> bool {
 
 /// What's missing to do `op`, if anything.
 pub fn missing(op: &Op) -> Option<&'static str> {
+    if matches!(op, Op::Partition { .. }) {
+        return crate::partitions::missing();
+    }
     let tools: &[&str] = match op {
         Op::Mount { .. } => &["guestmount", "virt-filesystems"],
         Op::Unmount { .. } => &["guestunmount"],
@@ -98,7 +105,7 @@ pub fn needs_root(img: &Img, op: &Op) -> bool {
     match op {
         Op::Unmount { dir, .. } => mounted(dir).is_some_and(|m| m.root),
         // only reads the image, writes a new file next to it / in the folder
-        Op::Convert { dest, .. } | Op::Backup { dest, .. } => !access(&img.path, false) || !dest.parent().is_some_and(|p| access(&p.to_string_lossy(), true)),
+        Op::Convert { dest, .. } | Op::Backup { dest, .. } | Op::Partition { dest, .. } => !access(&img.path, false) || !dest.parent().is_some_and(|p| access(&p.to_string_lossy(), true)),
         _ => !access(&img.path, op.writes()),
     }
 }
@@ -188,7 +195,7 @@ pub fn run(img: &Img, op: &Op, progress: &(dyn Fn(f64) + Sync)) -> Result<String
     if op.writes() && block_in_use(&img.path) {
         bail!("{} is mounted on this PC; unmount it here first", img.path);
     }
-    if let Op::Convert { dest, .. } | Op::Backup { dest, .. } = op {
+    if let Op::Convert { dest, .. } | Op::Backup { dest, .. } | Op::Partition { dest, .. } = op {
         if dest.exists() {
             bail!("{} already exists", dest.display());
         }
@@ -227,6 +234,8 @@ fn run_root(img: &Img, op: &Op, progress: &(dyn Fn(f64) + Sync)) -> Result<Strin
         Op::Parts => args.push("parts".into()),
         Op::Resize { bytes } => args.extend(["resize".into(), "--bytes".into(), bytes.to_string()]),
         Op::Compact => args.push("compact".into()),
+        Op::Table => args.push("table".into()),
+        Op::Partition { sizes, dest } => args.extend(["partition".into(), "--sizes".into(), crate::partitions::write_sizes(sizes), "--dest".into(), dest.to_string_lossy().into()]),
         Op::Convert { to, dest } => args.extend(["convert".into(), "--to".into(), to.clone(), "--dest".into(), dest.to_string_lossy().into()]),
         Op::Backup { dest, compress } => {
             args.extend(["backup".into(), "--dest".into(), dest.to_string_lossy().into()]);
@@ -278,6 +287,7 @@ pub fn helper_main(args: &[String]) -> ! {
         let opname = it.next().ok_or_else(|| anyhow!("no operation"))?.clone();
         let (mut format, mut fs, mut label, mut table, mut dir, mut rw, mut path) = (String::new(), String::new(), String::new(), "gpt".to_string(), None, false, None);
         let (mut bytes, mut to, mut dest, mut compress, mut close) = (0u64, String::new(), None::<PathBuf>, false, false);
+        let mut sizes = Vec::new();
         while let Some(a) = it.next() {
             let mut val = || it.next().cloned().ok_or_else(|| anyhow!("{a} needs a value"));
             match a.as_str() {
@@ -288,6 +298,7 @@ pub fn helper_main(args: &[String]) -> ! {
                 "--dir" => dir = Some(PathBuf::from(val()?)),
                 "--rw" => rw = true,
                 "--bytes" => bytes = val()?.parse().map_err(|_| anyhow!("--bytes needs a number"))?,
+                "--sizes" => sizes = crate::partitions::parse_sizes(&val()?)?,
                 "--to" => to = val()?,
                 "--dest" => dest = Some(PathBuf::from(val()?)),
                 "--compress" => compress = true,
@@ -332,6 +343,8 @@ pub fn helper_main(args: &[String]) -> ! {
             "parts" => Op::Parts,
             "resize" => Op::Resize { bytes },
             "compact" => Op::Compact,
+            "table" => Op::Table,
+            "partition" => Op::Partition { dest: checked_dest(dest.take(), if format == "raw" { "raw" } else { "qcow2" })?, sizes },
             "convert" => {
                 if !["raw", "qcow2"].contains(&to.as_str()) {
                     bail!("convert to raw or qcow2");
@@ -363,7 +376,7 @@ pub fn helper_main(args: &[String]) -> ! {
                 let uid = std::env::var("PKEXEC_UID").ok().and_then(|u| u.parse::<u32>().ok());
                 let _ = std::os::unix::fs::chown(dest, uid, None);
             }
-            Op::Convert { dest, .. } => {
+            Op::Convert { dest, .. } | Op::Partition { dest, .. } => {
                 if let Ok(m) = std::fs::metadata(&img.path) {
                     let _ = std::os::unix::fs::chown(dest, Some(m.uid()), Some(m.gid()));
                     let _ = std::fs::set_permissions(dest, std::os::unix::fs::PermissionsExt::from_mode(m.mode() & 0o777));
@@ -417,13 +430,13 @@ pub fn clean_label(l: &str, fs: &str) -> String {
     if fs == "vfat" { s.to_uppercase() } else { s }
 }
 
-fn guestfs_env(c: &mut Command) -> &mut Command {
+pub fn guestfs_env(c: &mut Command) -> &mut Command {
     // run the appliance ourselves, not through libvirt
     c.env("LIBGUESTFS_BACKEND", "direct")
 }
 
 /// guestfish with `script` on stdin; stdout and stderr together.
-fn guestfish(img: &Img, rw: bool, script: &str) -> Result<String> {
+pub fn guestfish(img: &Img, rw: bool, script: &str) -> Result<String> {
     let mut c = Command::new("sh");
     c.arg("-c").arg("exec \"$@\" 2>&1").arg("sh").arg("guestfish").arg(if rw { "--rw" } else { "--ro" });
     if !img.format.is_empty() {
@@ -538,6 +551,14 @@ fn do_op(img: &Img, op: &Op, progress: &(dyn Fn(f64) + Sync)) -> Result<String> 
         }
         Op::Resize { bytes } => resize(img, *bytes),
         Op::Compact => compact(img),
+        Op::Table => Ok(format!("@@table {}", serde_json::to_string(&crate::partitions::read(img)?)?)),
+        Op::Partition { sizes, dest } => {
+            let from = if img.format.is_empty() { qinfo(img)?.format } else { img.format.clone() };
+            if !["raw", "qcow2"].contains(&from.as_str()) {
+                bail!("this works on qcow2 and raw disks; Convert this one first");
+            }
+            crate::partitions::apply(img, sizes, dest, progress)
+        }
         Op::Convert { to, dest } => {
             let from = if img.format.is_empty() { qinfo(img)?.format } else { img.format.clone() };
             if from == *to {
@@ -775,15 +796,17 @@ pub fn parts_report(fs_csv: &str, df_csv: &str) -> Vec<String> {
 fn room_for(img: &Img, dest: &Path) -> Result<()> {
     let need = qinfo(img).map(|q| q.actual_size).unwrap_or(0);
     let dir = dest.parent().ok_or_else(|| anyhow!("no folder"))?;
-    let c = std::ffi::CString::new(dir.to_string_lossy().as_bytes())?;
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0 {
-        let free = s.f_bavail as u64 * s.f_frsize as u64;
-        if free < need {
-            bail!("not enough room in {}: needs about {}, {} free", dir.display(), crate::hostinfo::bytes(need), crate::hostinfo::bytes(free));
-        }
+    if let Some(free) = free_in(dir).filter(|f| *f < need) {
+        bail!("not enough room in {}: needs about {}, {} free", dir.display(), crate::hostinfo::bytes(need), crate::hostinfo::bytes(free));
     }
     Ok(())
+}
+
+/// Bytes a user can still write in `dir`.
+pub fn free_in(dir: &Path) -> Option<u64> {
+    let c = std::ffi::CString::new(dir.to_string_lossy().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
 /// qemu-img convert with -p, reporting the percentage as it goes.
@@ -880,7 +903,7 @@ pub fn parse_layout(out: &str) -> Layout {
 /// The last sector a partition may use on a disk of this size. Tools disagree
 /// about the end of a GPT disk: sgdisk leaves 34 sectors free or, when the last
 /// partition ended on a whole MiB, that whole MiB. So stop before it.
-fn last_sector(bytes: u64, sector: u64, gpt: bool) -> u64 {
+pub fn last_sector(bytes: u64, sector: u64, gpt: bool) -> u64 {
     let sector = sector.max(1);
     let (total, mib) = (bytes / sector, ((1 << 20) / sector).max(1));
     if gpt { ((total / mib).saturating_sub(1) * mib).saturating_sub(1) } else { total.saturating_sub(1) }

@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 use adw::prelude::*;
 use gtk::{gio, glib};
 
+mod partitions;
+
 use super::App;
 use super::nic_row::{mark_header, plain};
 use crate::backend::{DiskImage, VmState};
@@ -335,8 +337,10 @@ pub fn build(app: &Rc<App>, d: &Disk, image: Option<&Result<DiskImage, String>>,
 
     let resize = pill("Resize", "Make the disk bigger, with its last partition and file system (VM off)", false);
     let compact = pill("Compact", "Give the guest's free space back to this PC (VM off)", false);
-    let size_row = tool_row(&row, "Size", "Resize grows the disk; Compact shrinks the file on this PC", &[&resize, &compact]);
+    let divide = pill("Partitions", "Choose how big each partition is (VM off)", false);
+    let size_row = tool_row(&row, "Size", "Resize grows the disk; Partitions divides it; Compact shrinks the file on this PC", &[&resize, &divide, &compact]);
     resize.set_sensitive(file);
+    divide.set_sensitive(file);
     compact.set_sensitive(file);
 
     let convert = pill("Convert", "qcow2 ↔ raw, and the VM uses the new file (VM off)", false);
@@ -372,7 +376,7 @@ pub fn build(app: &Rc<App>, d: &Disk, image: Option<&Result<DiskImage, String>>,
     row.add_row(&info_row);
     add_graph(&row, io);
 
-    let buttons = vec![mount.clone(), check.clone(), fix.clone(), resize.clone(), compact.clone(), convert.clone(), backup.clone(), init.clone(), format.clone(), details.clone()];
+    let buttons = vec![mount.clone(), check.clone(), fix.clone(), resize.clone(), divide.clone(), compact.clone(), convert.clone(), backup.clone(), init.clone(), format.clone(), details.clone()];
     if why_not.is_some() {
         for b in &buttons {
             b.set_sensitive(false);
@@ -434,6 +438,7 @@ pub fn build(app: &Rc<App>, d: &Disk, image: Option<&Result<DiskImage, String>>,
     on(&check, |ui| ui.go(Op::Check, "Checking… (reads only; big disks take a while)", None));
     on(&fix, fix_dialog);
     on(&resize, resize_dialog);
+    on(&divide, partitions::open);
     on(&compact, compact_dialog);
     on(&convert, convert_dialog);
     on(&backup, backup_dialog);

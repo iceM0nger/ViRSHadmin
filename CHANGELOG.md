@@ -6,6 +6,10 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Partitions** button in the disk tools: choose how big each partition is, for example more for root and less for home, or give one partition all the free space. It shows where the guest mounts each partition and how much is used. ViRSHadmin builds a new disk file with the new sizes, checks it and points the VM at it; the old disk is only read and stays as your way back. ext2/3/4, Btrfs and NTFS grow and shrink, XFS only grows. Needs `guestfs-tools`
+
 ## [0.2.8] - 2026-12-27
 
 ### Fixed
