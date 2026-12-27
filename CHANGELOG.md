@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-27
+
 ### Changed
 
 - **New animated banner** at the top of the window: a floating server cube with moving links to six virtual nodes, and light that drifts across. It pauses while the window is inactive, stands still when animations are turned off in the desktop's settings, and makes room for the text in narrow windows. Settings can still hide the banner
@@ -407,7 +409,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.6...HEAD
+[0.2.6]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.6
 [0.2.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.5
 [0.2.4]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.4
 [0.2.3]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.3
