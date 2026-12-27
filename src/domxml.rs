@@ -687,6 +687,18 @@ pub struct NewVm {
     pub domain_type: String,
 }
 
+/// Why libvirt would refuse a snapshot of a VM with these disks, if it would.
+/// The snapshot lives inside the disk images, so every disk the VM can write
+/// to has to be qcow2; CDs and read-only disks are left out of it.
+pub fn no_snapshot(disks: &[Disk]) -> Option<String> {
+    let bad: Vec<String> = disks
+        .iter()
+        .filter(|d| d.device != "cdrom" && !d.readonly && !d.source.is_empty() && d.format != "qcow2")
+        .map(|d| format!("disk {} is {}", d.target, if d.format.is_empty() { "raw" } else { &d.format }))
+        .collect();
+    (!bad.is_empty()).then(|| format!("{}, and a snapshot needs every writable disk to be qcow2", bad.join(", ")))
+}
+
 pub fn new_vm_xml(v: &NewVm) -> String {
     let win = v.os == OsKind::Windows;
     let bus = if win { "sata" } else { "virtio" };
@@ -768,6 +780,17 @@ pub fn new_vm_xml(v: &NewVm) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn snapshots_need_qcow2() {
+        let d = |device: &str, target: &str, source: &str, format: &str, readonly: bool| Disk { device: device.into(), target: target.into(), source: source.into(), format: format.into(), readonly, ..Default::default() };
+        let vda = d("disk", "vda", "/a.qcow2", "qcow2", false);
+        let ok = [vda.clone(), d("cdrom", "sda", "/x.iso", "raw", true), d("cdrom", "sdc", "/y.iso", "raw", false), d("disk", "vdb", "/b.img", "raw", true), d("floppy", "fda", "", "raw", false)];
+        assert_eq!(no_snapshot(&ok), None);
+        let why = no_snapshot(&[vda.clone(), d("disk", "sdb", "/dev/sdx", "raw", false), d("floppy", "fda", "/f.img", "", false)]).unwrap();
+        assert!(why.starts_with("disk sdb is raw, disk fda is raw, and"), "{why}");
+        assert!(no_snapshot(&[d("disk", "vda", "/a.vmdk", "vmdk", false)]).unwrap().contains("vda is vmdk"));
+    }
+
     #[test]
     fn disk_file_moves() {
         let mut r = Element::parse("<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/a.qcow2'/><target dev='vdb' bus='virtio'/></disk></devices></domain>".as_bytes()).unwrap();

@@ -738,9 +738,12 @@ impl Backend {
             domxml::esc(snap),
             domxml::esc(desc)
         );
-        self.dom(name)?.create_snapshot_xml(&xml, sys::VIR_DOMAIN_SNAPSHOT_CREATE_ATOMIC)
-            .map_err(e)?;
-        Ok(())
+        let d = self.dom(name)?;
+        d.create_snapshot_xml(&xml, sys::VIR_DOMAIN_SNAPSHOT_CREATE_ATOMIC).map(|_| ()).map_err(|err| {
+            // say it in plain words when it's the disks
+            let disks = d.xml_desc(0).ok().and_then(|x| domxml::parse(&x).ok()).map(|r| domxml::read(&r).disks).unwrap_or_default();
+            domxml::no_snapshot(&disks).map(|why| anyhow!("Not possible: {why}")).unwrap_or_else(|| e(err))
+        })
     }
 
     pub fn snapshot_revert(&self, name: &str, snap: &str) -> Result<()> {

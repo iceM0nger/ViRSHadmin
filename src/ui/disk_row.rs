@@ -226,14 +226,20 @@ impl Ui {
                     app.toast(&format!("Snapshot {name} taken"));
                     then(&me);
                 }
-                Err(e) => me.show(&format!("The snapshot failed, so nothing else was done: {e:#}"), true),
+                Err(e) => me.show(&format!("The snapshot failed, so nothing else was done: {e:#}\nTo go on without one, turn off “Take a snapshot first”."), true),
             },
         );
     }
 
-    /// The "Take a snapshot first" switch, for qcow2 disks only.
+    /// The "Take a snapshot first" switch, for qcow2 disks only. Off and greyed
+    /// out when another disk of the VM rules a snapshot out.
     fn snap_switch(&self) -> Option<adw::SwitchRow> {
-        (self.img.format == "qcow2").then(|| adw::SwitchRow::builder().title("Take a snapshot first").subtitle("So you can go back on the Snapshots tab").active(true).build())
+        if self.img.format != "qcow2" {
+            return None;
+        }
+        let no = self.app.vm.cfg_snapshot().and_then(|c| domxml::no_snapshot(&c.disks));
+        let sub = no.as_ref().map(|why| format!("Not possible: {why}")).unwrap_or_else(|| "So you can go back on the Snapshots tab".into());
+        Some(adw::SwitchRow::builder().title("Take a snapshot first").subtitle(glib::markup_escape_text(&sub).as_str()).active(no.is_none()).sensitive(no.is_none()).build())
     }
 
     fn dialog(&self, heading: &str, body: &str, go: &str, destructive: bool) -> adw::AlertDialog {

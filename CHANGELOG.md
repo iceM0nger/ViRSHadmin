@@ -8,6 +8,7 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ### Fixed
 
+- **"Take a snapshot first" with a raw disk in the VM:** libvirt can only take the snapshot when every writable disk is qcow2, so Fix FS, Initialize and Format stopped with a technical error. The switch is now off and greyed out in that case and names the disk ("Not possible: disk sdb is raw…"). The Take snapshot window and the web UI give the same reason, and if a snapshot fails for another reason, the message says how to go on without one
 - Hardware and Devices tabs: the notice "The VM is running…" no longer leaves a thin dotted line above the first heading while it slides in
 
 ## [0.2.6] - 2026-12-27

@@ -663,6 +663,12 @@ pub fn take_snapshot(app: &Rc<App>, vm: &str) {
     g.add(&desc);
     page.add(&g);
     let (d, ok) = form(app, "Take snapshot", "Take", &page);
+    if let Some(why) = app.vm.cfg_snapshot().and_then(|c| domxml::no_snapshot(&c.disks)) {
+        g.set_description(Some(&glib::markup_escape_text(&format!("Not possible: {why}."))));
+        name.set_sensitive(false);
+        desc.set_sensitive(false);
+        ok.set_sensitive(false);
+    }
     let app = app.clone();
     let vm = vm.to_string();
     ok.connect_clicked(move |ok| {
