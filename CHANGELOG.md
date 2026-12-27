@@ -6,6 +6,8 @@ All notable changes to ViRSHadmin are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-27
+
 ### Fixed
 
 - **"Take a snapshot first" with a raw disk in the VM:** libvirt can only take the snapshot when every writable disk is qcow2, so Fix FS, Initialize and Format stopped with a technical error. The switch is now off and greyed out in that case and names the disk ("Not possible: disk sdb is raw…"). The Take snapshot window and the web UI give the same reason, and if a snapshot fails for another reason, the message says how to go on without one
@@ -414,7 +416,8 @@ First release.
 - Edits change only the XML elements they touch; unknown/custom XML is preserved
 - Tests: XML round-trips plus a full create → edit → snapshot → rename → delete run against libvirt's test driver
 
-[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.6...HEAD
+[Unreleased]: https://github.com/iceM0nger/ViRSHadmin/compare/v0.2.7...HEAD
+[0.2.7]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.7
 [0.2.6]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.6
 [0.2.5]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.5
 [0.2.4]: https://github.com/iceM0nger/ViRSHadmin/releases/tag/v0.2.4
